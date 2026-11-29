@@ -11,7 +11,7 @@ use std::sync::Arc;
 use anyhow::Result;
 use gpui::{App, AppContext, Edges, Entity, px};
 use gpui_terminal::{TerminalConfig, TerminalView};
-use portable_pty::{Child, CommandBuilder, PtySize, native_pty_system};
+use portable_pty::{Child, CommandBuilder, MasterPty, PtySize, native_pty_system};
 
 use crate::model::{CursorStyle, FontChoice, TerminalSettings};
 use crate::store;
@@ -20,11 +20,24 @@ use crate::theme::Theme;
 pub struct Session {
     pub view: Entity<TerminalView>,
     child: Box<dyn Child + Send + Sync>,
+    master: Arc<parking_lot::Mutex<Box<dyn MasterPty + Send>>>,
 }
 
 impl Session {
     pub fn pid(&self) -> Option<u32> {
         self.child.process_id()
+    }
+
+    /// The process group that has the terminal now: the shell at its prompt, the program it started
+    /// while one runs. Only Unix tells.
+    #[cfg(unix)]
+    pub fn foreground_pid(&self) -> Option<u32> {
+        self.master.lock().process_group_leader().and_then(|pid| u32::try_from(pid).ok())
+    }
+
+    #[cfg(not(unix))]
+    pub fn foreground_pid(&self) -> Option<u32> {
+        None
     }
 
     /// Ends the shell. Dropping the view afterwards closes the PTY.
@@ -248,6 +261,7 @@ pub fn spawn(
     let writer = pair.master.take_writer()?;
     let reader = pair.master.try_clone_reader()?;
     let master = Arc::new(parking_lot::Mutex::new(pair.master));
+    let resizer = master.clone();
     drop(pair.slave);
 
     let on_exit: Rc<dyn Fn(&mut App)> = Rc::new(on_exit);
@@ -258,7 +272,7 @@ pub fn spawn(
             .with_option_as_meta(option_as_meta)
             .with_copy_on_select(copy_on_select)
             .with_resize_callback(move |cols, rows| {
-                let _ = master.lock().resize(PtySize {
+                let _ = resizer.lock().resize(PtySize {
                     rows: rows as u16,
                     cols: cols as u16,
                     pixel_width: 0,
@@ -271,7 +285,7 @@ pub fn spawn(
                 cx.defer(move |cx| on_exit(cx));
             })
     });
-    Ok(Session { view, child })
+    Ok(Session { view, child, master })
 }
 
 #[cfg(test)]

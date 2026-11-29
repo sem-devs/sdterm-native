@@ -3,8 +3,17 @@
 //! The Electron app used CSS grid cells; here a layout is a small tree of splits that the window
 //! draws with nested flex boxes. The rules are the same: what "auto" means for a given count, a
 //! short last row that stretches, quarters with open spots, one big terminal and a few small ones.
+//!
+//! Every split can be resized: each boundary between two neighbours is a line the user can drag. The
+//! shares a user chose are kept per split, under the split's path in the tree (see [`Sizes`]), and
+//! win over the layout's own proportions for as long as the split still has the same children.
+
+use std::collections::HashMap;
 
 use crate::model::LayoutId;
+
+/// What the user dragged: the share of each child of a split (adding up to 1), by the split's path.
+pub type Sizes = HashMap<String, Vec<f32>>;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Axis {
@@ -12,15 +21,6 @@ pub enum Axis {
     Horizontal,
     /// Children stacked (rows).
     Vertical,
-}
-
-/// The draggable line between the first child of a split and the rest.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Divider {
-    /// Where the line is, as a fraction from the left or top edge.
-    pub at: f32,
-    /// Dragging towards the start grows the main area (main on the right).
-    pub from_end: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -31,8 +31,10 @@ pub enum Node {
     Open,
     Split {
         axis: Axis,
-        divider: Option<Divider>,
-        /// Each child with its share of the space.
+        /// Where this split is in the tree, the key of its shares in [`Sizes`]: "0" for the root,
+        /// "0.1" for the second child of the root, and so on.
+        path: String,
+        /// Each child with its share of the space. The shares are weights: only their ratio counts.
         children: Vec<(f32, Node)>,
     },
 }
@@ -50,6 +52,10 @@ pub fn resolve(layout: LayoutId, count: usize) -> LayoutId {
     }
 }
 
+/// The least a terminal keeps of its split when a line is dragged: a tenth of it.
+const MIN_SHARE: f32 = 0.1;
+
+/// The limits of the one stored split of older files (the first divider of a two-region layout).
 const MIN_SPLIT: f32 = 0.2;
 const MAX_SPLIT: f32 = 0.8;
 
@@ -57,18 +63,45 @@ fn clamp_split(split: Option<f64>, default: f32) -> f32 {
     split.map_or(default, |s| s as f32).clamp(MIN_SPLIT, MAX_SPLIT)
 }
 
+/// A split with the given children and weights; its path is filled in afterwards.
+fn split_of(axis: Axis, children: Vec<(f32, Node)>) -> Node {
+    Node::Split { axis, path: String::new(), children }
+}
+
 fn equal(axis: Axis, nodes: Vec<Node>) -> Node {
     if nodes.len() == 1 {
         return nodes.into_iter().next().unwrap();
     }
-    Node::Split {
-        axis,
-        divider: None,
-        children: nodes.into_iter().map(|n| (1.0, n)).collect(),
-    }
+    split_of(axis, nodes.into_iter().map(|n| (1.0, n)).collect())
 }
 
-pub fn compute(layout: LayoutId, count: usize, split: Option<f64>) -> Node {
+/// Gives every split its path and puts the shares the user chose over the layout's own, for the
+/// splits that still have as many children as when they were dragged.
+fn settle(node: &mut Node, path: String, sizes: &Sizes) {
+    let Node::Split { path: own, children, .. } = node else { return };
+    if let Some(kept) = sizes.get(&path) {
+        let usable = kept.len() == children.len() && kept.iter().all(|w| w.is_finite() && *w > 0.0);
+        if usable {
+            for ((weight, _), kept) in children.iter_mut().zip(kept) {
+                *weight = *kept;
+            }
+        }
+    }
+    for (i, (_, child)) in children.iter_mut().enumerate() {
+        settle(child, format!("{path}.{i}"), sizes);
+    }
+    *own = path;
+}
+
+/// The tree of a layout. `split` is the one number older files stored for the first line of a
+/// layout with two regions; `sizes` are the shares the user dragged, which win over it.
+pub fn compute(layout: LayoutId, count: usize, split: Option<f64>, sizes: &Sizes) -> Node {
+    let mut tree = default_tree(layout, count, split);
+    settle(&mut tree, "0".to_string(), sizes);
+    tree
+}
+
+fn default_tree(layout: LayoutId, count: usize, split: Option<f64>) -> Node {
     let n = count.max(1);
     let layout = resolve(layout, n);
     if n == 1 && layout != LayoutId::Quarters {
@@ -81,11 +114,7 @@ pub fn compute(layout: LayoutId, count: usize, split: Option<f64>) -> Node {
             let axis = if layout == LayoutId::Columns { Axis::Horizontal } else { Axis::Vertical };
             if n == 2 {
                 let s = clamp_split(split, 0.5);
-                Node::Split {
-                    axis,
-                    divider: Some(Divider { at: s, from_end: false }),
-                    children: vec![(s, Node::Pane(0)), (1.0 - s, Node::Pane(1))],
-                }
+                split_of(axis, vec![(s, Node::Pane(0)), (1.0 - s, Node::Pane(1))])
             } else {
                 equal(axis, panes(0))
             }
@@ -111,7 +140,7 @@ pub fn compute(layout: LayoutId, count: usize, split: Option<f64>) -> Node {
                 rows.push(if k == 1 {
                     children.remove(0).1
                 } else {
-                    Node::Split { axis: Axis::Horizontal, divider: None, children }
+                    split_of(Axis::Horizontal, children)
                 });
             }
             equal(Axis::Vertical, rows)
@@ -131,38 +160,57 @@ pub fn compute(layout: LayoutId, count: usize, split: Option<f64>) -> Node {
             let s = clamp_split(split, 0.6);
             let rest = equal(Axis::Vertical, panes(1));
             if layout == LayoutId::MainLeft {
-                Node::Split {
-                    axis: Axis::Horizontal,
-                    divider: Some(Divider { at: s, from_end: false }),
-                    children: vec![(s, Node::Pane(0)), (1.0 - s, rest)],
-                }
+                split_of(Axis::Horizontal, vec![(s, Node::Pane(0)), (1.0 - s, rest)])
             } else {
-                Node::Split {
-                    axis: Axis::Horizontal,
-                    divider: Some(Divider { at: 1.0 - s, from_end: true }),
-                    children: vec![(1.0 - s, rest), (s, Node::Pane(0))],
-                }
+                split_of(Axis::Horizontal, vec![(1.0 - s, rest), (s, Node::Pane(0))])
             }
         }
         LayoutId::MainTop => {
             let s = clamp_split(split, 0.6);
-            Node::Split {
-                axis: Axis::Vertical,
-                divider: Some(Divider { at: s, from_end: false }),
-                children: vec![
-                    (s, Node::Pane(0)),
-                    (1.0 - s, equal(Axis::Horizontal, panes(1))),
-                ],
-            }
+            split_of(
+                Axis::Vertical,
+                vec![(s, Node::Pane(0)), (1.0 - s, equal(Axis::Horizontal, panes(1)))],
+            )
         }
         LayoutId::Auto => unreachable!("resolved above"),
     }
 }
 
-/// The split to store after the divider was dragged to `pointer` (a fraction of the container).
-pub fn split_from_pointer(divider: Divider, pointer: f32) -> f64 {
-    let s = if divider.from_end { 1.0 - pointer } else { pointer };
-    s.clamp(MIN_SPLIT, MAX_SPLIT) as f64
+/// The shares of a split as fractions that add up to 1.
+pub fn normalized(weights: &[f32]) -> Vec<f32> {
+    let total: f32 = weights.iter().sum();
+    weights.iter().map(|w| w / total).collect()
+}
+
+/// Where the lines between the children of a split are, as fractions of the split from its start:
+/// one less than there are children.
+pub fn boundaries(weights: &[f32]) -> Vec<f32> {
+    let mut at = 0.0;
+    let shares = normalized(weights);
+    shares[..shares.len().saturating_sub(1)]
+        .iter()
+        .map(|w| {
+            at += w;
+            at
+        })
+        .collect()
+}
+
+/// The shares after the line between child `index` and the next was dragged to `pointer` (a
+/// fraction of the whole split). Only those two neighbours change, and neither gets thinner than
+/// a tenth of the split, so the line never runs over the next one.
+pub fn drag_boundary(weights: &[f32], index: usize, pointer: f32) -> Vec<f32> {
+    let mut shares = normalized(weights);
+    if index + 1 >= shares.len() {
+        return shares;
+    }
+    let start: f32 = shares[..index].iter().sum();
+    let pair = shares[index] + shares[index + 1];
+    let least = MIN_SHARE.min(pair / 2.0);
+    let first = (pointer - start).clamp(least, pair - least);
+    shares[index] = first;
+    shares[index + 1] = pair - first;
+    shares
 }
 
 /// The terminals a tree draws, in the order they appear, and how many open spots it has.
@@ -190,12 +238,24 @@ mod tests {
         v
     }
 
+    fn tree(layout: LayoutId, n: usize) -> Node {
+        compute(layout, n, None, &Sizes::new())
+    }
+
+    /// Every split of a tree with its path and weights.
+    fn splits(node: &Node, found: &mut Vec<(String, Vec<f32>)>) {
+        if let Node::Split { path, children, .. } = node {
+            found.push((path.clone(), children.iter().map(|(w, _)| *w).collect()));
+            children.iter().for_each(|(_, c)| splits(c, found));
+        }
+    }
+
     #[test]
     fn every_layout_shows_every_terminal_exactly_once() {
         for layout in LAYOUTS {
             for n in 1..=9 {
                 for split in [None, Some(0.3)] {
-                    let tree = compute(layout, n, split);
+                    let tree = compute(layout, n, split, &Sizes::new());
                     assert_eq!(shown(&tree), (0..n).collect::<Vec<_>>(), "{layout:?} with {n}");
                 }
             }
@@ -214,18 +274,18 @@ mod tests {
     #[test]
     fn quarters_keep_four_spots_and_open_the_free_ones() {
         for n in 1..=4 {
-            let (panes, open) = leaves(&compute(LayoutId::Quarters, n, None));
+            let (panes, open) = leaves(&tree(LayoutId::Quarters, n));
             assert_eq!(panes.len() + open, 4, "{n} terminals");
             assert_eq!(open, 4 - n);
         }
         // Past four it becomes a grid with no open spots.
-        assert_eq!(leaves(&compute(LayoutId::Quarters, 5, None)).1, 0);
+        assert_eq!(leaves(&tree(LayoutId::Quarters, 5)).1, 0);
     }
 
     #[test]
     fn a_short_last_row_stretches() {
         // Five terminals in a grid of three columns: the last row has two, the last one wider.
-        let Node::Split { children, .. } = compute(LayoutId::Grid, 5, None) else { panic!() };
+        let Node::Split { children, .. } = tree(LayoutId::Grid, 5) else { panic!() };
         let Node::Split { children: last_row, .. } = &children[1].1 else { panic!() };
         assert_eq!(last_row.len(), 2);
         assert_eq!(last_row[0].0, 1.0);
@@ -233,33 +293,99 @@ mod tests {
     }
 
     #[test]
-    fn only_two_region_layouts_have_a_divider() {
-        let has = |layout, n| matches!(compute(layout, n, None), Node::Split { divider: Some(_), .. });
-        assert!(has(LayoutId::Columns, 2));
-        assert!(has(LayoutId::Rows, 2));
-        assert!(!has(LayoutId::Columns, 3));
-        assert!(has(LayoutId::MainLeft, 4));
-        assert!(has(LayoutId::MainRight, 4));
-        assert!(has(LayoutId::MainTop, 4));
-        assert!(!has(LayoutId::Grid, 4));
-        assert!(!has(LayoutId::Quarters, 2));
-    }
-
-    #[test]
-    fn dragging_the_divider_maps_back_to_a_split() {
-        let left = Divider { at: 0.6, from_end: false };
-        assert!((split_from_pointer(left, 0.45) - 0.45).abs() < 1e-6);
-        // Main on the right: dragging towards the start grows the main area.
-        let right = Divider { at: 0.4, from_end: true };
-        assert!((split_from_pointer(right, 0.3) - 0.7).abs() < 1e-6);
-        // Never below or above the limits.
-        assert!((split_from_pointer(left, 0.01) - 0.2).abs() < 1e-6);
-        assert!((split_from_pointer(left, 0.99) - 0.8).abs() < 1e-6);
+    fn every_split_of_every_layout_has_its_own_path() {
+        for layout in LAYOUTS {
+            for n in 1..=9 {
+                let mut found = Vec::new();
+                splits(&tree(layout, n), &mut found);
+                let mut paths: Vec<_> = found.iter().map(|(p, _)| p.clone()).collect();
+                assert!(paths.iter().all(|p| p.starts_with('0')), "{layout:?} with {n}");
+                paths.sort();
+                paths.dedup();
+                assert_eq!(paths.len(), found.len(), "{layout:?} with {n}: paths are not unique");
+            }
+        }
     }
 
     #[test]
     fn the_stored_split_is_kept_within_limits() {
-        let Node::Split { children, .. } = compute(LayoutId::Columns, 2, Some(0.95)) else { panic!() };
+        let Node::Split { children, .. } = compute(LayoutId::Columns, 2, Some(0.95), &Sizes::new())
+        else {
+            panic!()
+        };
         assert!((children[0].0 - 0.8).abs() < 1e-6);
+    }
+
+    #[test]
+    fn the_shares_a_user_dragged_win_over_the_layout() {
+        // A grid of four: two rows of two. Make the second row taller and the first row's columns uneven.
+        let mut sizes = Sizes::new();
+        sizes.insert("0".into(), vec![0.3, 0.7]);
+        sizes.insert("0.0".into(), vec![0.25, 0.75]);
+        let mut found = Vec::new();
+        splits(&compute(LayoutId::Grid, 4, None, &sizes), &mut found);
+        let weights = |path: &str| found.iter().find(|(p, _)| p == path).unwrap().1.clone();
+        assert_eq!(weights("0"), vec![0.3, 0.7]);
+        assert_eq!(weights("0.0"), vec![0.25, 0.75]);
+        // The split nobody touched keeps the layout's own shares.
+        assert_eq!(weights("0.1"), vec![1.0, 1.0]);
+    }
+
+    #[test]
+    fn shares_for_a_split_that_changed_are_dropped() {
+        // Three columns were dragged; with a fourth terminal the split has four children.
+        let mut sizes = Sizes::new();
+        sizes.insert("0".into(), vec![0.2, 0.3, 0.5]);
+        let mut found = Vec::new();
+        splits(&compute(LayoutId::Columns, 4, None, &sizes), &mut found);
+        assert_eq!(found[0].1, vec![1.0; 4]);
+        // Nonsense in a hand edited file is ignored too.
+        for bad in [vec![0.0, 1.0], vec![-1.0, 2.0], vec![f32::NAN, 1.0]] {
+            let mut sizes = Sizes::new();
+            sizes.insert("0".into(), bad);
+            let mut found = Vec::new();
+            splits(&compute(LayoutId::Columns, 2, None, &sizes), &mut found);
+            assert_eq!(found[0].1, vec![0.5, 0.5]);
+        }
+    }
+
+    #[test]
+    fn dragging_a_line_moves_it_between_its_two_neighbours() {
+        let thirds = [1.0, 1.0, 1.0];
+        let moved = drag_boundary(&thirds, 0, 0.2);
+        assert!((moved[0] - 0.2).abs() < 1e-6);
+        assert!((moved[1] - (2.0 / 3.0 - 0.2)).abs() < 1e-6);
+        assert!((moved.iter().sum::<f32>() - 1.0).abs() < 1e-6);
+        // The third one did not move.
+        assert!((moved[2] - 1.0 / 3.0).abs() < 1e-6);
+
+        // The second line, dragged right, takes from the third.
+        let moved = drag_boundary(&thirds, 1, 0.8);
+        assert!((moved[0] - 1.0 / 3.0).abs() < 1e-6);
+        assert!((moved[1] - (0.8 - 1.0 / 3.0)).abs() < 1e-6);
+        assert!((moved[2] - 0.2).abs() < 1e-6);
+    }
+
+    #[test]
+    fn a_line_never_squeezes_a_terminal_below_a_tenth() {
+        let halves = [1.0, 1.0];
+        let far_left = drag_boundary(&halves, 0, -3.0);
+        let far_right = drag_boundary(&halves, 0, 4.0);
+        assert!((far_left[0] - 0.1).abs() < 1e-6);
+        assert!((far_right[1] - 0.1).abs() < 1e-6);
+        // It does not run over the next line: the neighbour on the far side keeps its share.
+        let thirds = [1.0, 1.0, 1.0];
+        let pushed = drag_boundary(&thirds, 0, 0.99);
+        assert!((pushed[2] - 1.0 / 3.0).abs() < 1e-6);
+        assert!(pushed[1] >= 0.1 - 1e-6);
+    }
+
+    #[test]
+    fn lines_sit_between_the_children() {
+        assert!(boundaries(&[1.0]).is_empty());
+        let at = boundaries(&[1.0, 1.0, 2.0]);
+        assert_eq!(at.len(), 2);
+        assert!((at[0] - 0.25).abs() < 1e-6);
+        assert!((at[1] - 0.5).abs() < 1e-6);
     }
 }

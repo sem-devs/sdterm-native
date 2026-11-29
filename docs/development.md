@@ -5,6 +5,7 @@
 ```
 src/state.rs        the one shared state: workspaces, terminals, settings, windows, updates
 src/session.rs      starting a shell and the terminal view that shows it
+src/activity.rs     what a terminal is doing now (folder, foreground program), for its automatic title
 src/layout.rs       how a workspace arranges its terminals, as a tree of splits
 src/model.rs        the data, in the same JSON layout as the Electron app's sdterm.json
 src/store.rs        reading and writing the data file (atomic saves, import from Electron)

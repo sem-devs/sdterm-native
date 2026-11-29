@@ -10,10 +10,12 @@ use std::time::Duration;
 
 use gpui::{AnyWindowHandle, App, AppContext, Context, Entity, Task};
 
+use crate::activity;
 use crate::metrics::WidgetKind;
 use crate::resources::ResourceFeed;
 use crate::model::{
-    LayoutId, PANE_COLORS, Pane, PaneColor, PersistedWorkspaces, Settings, StoreData, Workspace, new_id,
+    LayoutId, PANE_COLORS, Pane, PaneColor, PersistedWorkspaces, RECENT_LIMIT, RecentPane, Settings,
+    StoreData, Workspace, new_id,
 };
 use crate::session::{self, Session};
 use crate::updater::{self, Offer, UpdateStatus};
@@ -61,6 +63,8 @@ pub enum Menu {
     Layout,
     Workspace(String),
     ConfirmDelete(String),
+    /// The three dots of a terminal's title: move it, show its folder, close it.
+    Pane(String),
 }
 
 pub struct AppState {
@@ -85,6 +89,11 @@ pub struct AppState {
     pub widgets: HashMap<WidgetKind, AnyWindowHandle>,
     pub settings_section: SettingsSection,
     pub show_parked: bool,
+    /// Whether the list of recently closed terminals is open in the sidebar.
+    pub show_recent: bool,
+    /// What each terminal without a name of its own is called, from what it is doing (see
+    /// `activity`), by terminal id.
+    pub auto_titles: HashMap<String, String>,
     pub update: UpdateStatus,
     offer: Option<Offer>,
     pub confirm_reset: bool,
@@ -96,15 +105,25 @@ pub struct AppState {
     pub load_note: String,
     save_task: Option<Task<()>>,
     _cwd_task: Option<Task<()>>,
+    _title_task: Option<Task<()>>,
 }
 
-/// The name shown for a terminal: the one the user gave it, or its position.
-pub fn pane_label(pane: &Pane, index: usize) -> String {
-    if pane.name.trim().is_empty() {
-        format!("Terminal {}", index + 1)
-    } else {
+/// The name shown for a terminal: the one the user gave it, otherwise what it is doing now, and
+/// failing that its position.
+pub fn pane_label(pane: &Pane, index: usize, auto: Option<&str>) -> String {
+    if !pane.name.trim().is_empty() {
         pane.name.clone()
+    } else if let Some(auto) = auto.filter(|a| !a.trim().is_empty()) {
+        auto.to_string()
+    } else {
+        format!("Terminal {}", index + 1)
     }
+}
+
+fn now_secs() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs())
 }
 
 fn home() -> PathBuf {
@@ -174,6 +193,8 @@ impl AppState {
             widgets: HashMap::new(),
             settings_section: SettingsSection::Appearance,
             show_parked: false,
+            show_recent: false,
+            auto_titles: HashMap::new(),
             update: UpdateStatus::Idle,
             offer: None,
             confirm_reset: false,
@@ -183,6 +204,7 @@ impl AppState {
             load_note: loaded.note,
             save_task: None,
             _cwd_task: None,
+            _title_task: None,
         };
         state.ensure_active_exists();
         state.ensure_sessions(cx);
@@ -190,6 +212,7 @@ impl AppState {
             state.pending_focus = Some(id);
         }
         state.start_cwd_tracking(cx);
+        state.start_title_tracking(cx);
         state
     }
 
@@ -374,6 +397,43 @@ impl AppState {
         self.sessions.iter().filter_map(|(id, s)| s.view.read(cx).cwd().map(|dir| (id.clone(), dir))).collect()
     }
 
+    /// Keeps the titles of the terminals without a name in step with what they are doing.
+    fn start_title_tracking(&mut self, cx: &mut Context<Self>) {
+        self._title_task = Some(cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor().timer(Duration::from_secs(2)).await;
+                let Ok(probes) = this.update(cx, |state, cx| state.title_probes(cx)) else { break };
+                let titles = cx.background_executor().spawn(async move { activity::titles(probes) }).await;
+                let alive = this.update(cx, |state, cx| {
+                    if state.auto_titles != titles {
+                        state.auto_titles = titles;
+                        cx.notify();
+                    }
+                });
+                if alive.is_err() {
+                    break;
+                }
+            }
+        }));
+    }
+
+    /// What is known about each running terminal, for `activity::titles`.
+    fn title_probes(&self, cx: &App) -> Vec<activity::Probe> {
+        self.sessions
+            .iter()
+            .map(|(id, s)| {
+                let view = s.view.read(cx);
+                activity::Probe {
+                    pane: id.clone(),
+                    shell: s.pid(),
+                    foreground: s.foreground_pid(),
+                    cwd: view.cwd().or_else(|| self.data.pane_cwds.get(id).cloned()),
+                    osc: view.title().to_string(),
+                }
+            })
+            .collect()
+    }
+
     fn snapshot_cwds(&mut self, cx: &App) {
         for (id, pid) in self.unreported_pids(cx) {
             if let Some(dir) = cwd_of(pid) {
@@ -543,6 +603,11 @@ impl AppState {
         cx.notify();
     }
 
+    pub fn toggle_recent_list(&mut self, cx: &mut Context<Self>) {
+        self.show_recent = !self.show_recent;
+        cx.notify();
+    }
+
     pub fn set_active_workspace(&mut self, id: &str, cx: &mut Context<Self>) {
         let window = self.window_id.clone();
         self.data
@@ -585,6 +650,7 @@ impl AppState {
         let pane_ids: Vec<String> =
             self.ws(id).map(|w| w.panes.iter().map(|p| p.id.clone()).collect()).unwrap_or_default();
         for pane in &pane_ids {
+            self.remember_closed(pane, cx);
             self.end_session(pane);
             self.data.pane_cwds.remove(pane);
         }
@@ -612,25 +678,32 @@ impl AppState {
         self.changed(cx);
     }
 
+    /// Another layout starts from its own proportions: what was dragged belonged to the old one.
     pub fn set_layout(&mut self, id: &str, layout: LayoutId, cx: &mut Context<Self>) {
         if let Some(ws) = self.ws_mut(id) {
             ws.layout = layout;
             ws.split = None;
+            ws.sizes.clear();
             self.changed(cx);
         }
     }
 
-    pub fn set_split(&mut self, id: &str, split: f64, cx: &mut Context<Self>) {
+    /// Remembers the shares of the children of one split of a workspace's layout (a line was dragged).
+    pub fn set_split_sizes(&mut self, id: &str, path: &str, shares: Vec<f32>, cx: &mut Context<Self>) {
         if let Some(ws) = self.ws_mut(id) {
-            ws.split = Some(split.clamp(0.2, 0.8));
+            ws.sizes.insert(path.to_string(), shares);
             self.changed(cx);
         }
     }
 
-    /// Back to the layout's own proportions (double-clicking the divider).
-    pub fn reset_split(&mut self, id: &str, cx: &mut Context<Self>) {
+    /// Back to the layout's own proportions for one split (double-clicking its line).
+    pub fn reset_split_sizes(&mut self, id: &str, path: &str, cx: &mut Context<Self>) {
         if let Some(ws) = self.ws_mut(id) {
-            ws.split = None;
+            ws.sizes.remove(path);
+            // The one number older files stored belongs to the first split.
+            if path == "0" {
+                ws.split = None;
+            }
             self.changed(cx);
         }
     }
@@ -893,6 +966,7 @@ impl AppState {
     }
 
     pub fn close_pane(&mut self, pane_id: &str, cx: &mut Context<Self>) {
+        self.remember_closed(pane_id, cx);
         self.end_session(pane_id);
         self.data.pane_cwds.remove(pane_id);
         for ws in self.all_mut() {
@@ -914,6 +988,75 @@ impl AppState {
         if self.sessions.contains_key(pane_id) {
             self.close_pane(pane_id, cx);
         }
+    }
+
+    // ---- Recently closed terminals -------------------------------------------------------
+
+    /// Keeps a terminal that is about to close, so it can be brought back from the sidebar. A
+    /// terminal nobody named, wrote on or took anywhere from home is not worth a place in the list.
+    fn remember_closed(&mut self, pane_id: &str, cx: &App) {
+        let Some((ws, i)) = self.find_pane(pane_id) else { return };
+        let pane = &ws.panes[i];
+        let cwd = self
+            .sessions
+            .get(pane_id)
+            .and_then(|s| s.view.read(cx).cwd())
+            .or_else(|| self.data.pane_cwds.get(pane_id).cloned())
+            .unwrap_or_default();
+        let away_from_home =
+            !cwd.is_empty() && Path::new(&cwd) != home().as_path() && Path::new(&cwd) != Path::new("/");
+        if pane.name.trim().is_empty() && pane.note.trim().is_empty() && !away_from_home {
+            return;
+        }
+        let entry = RecentPane {
+            id: new_id("r"),
+            name: pane.name.clone(),
+            title: self.auto_titles.get(pane_id).cloned().unwrap_or_default(),
+            note: pane.note.clone(),
+            color: pane.color,
+            cwd,
+            workspace: ws.name.clone(),
+            closed_at: now_secs(),
+        };
+        // Closing and reopening the same terminal again and again keeps one entry.
+        self.data
+            .recent
+            .retain(|r| !(r.name == entry.name && r.cwd == entry.cwd && r.note == entry.note));
+        self.data.recent.insert(0, entry);
+        self.data.recent.truncate(RECENT_LIMIT);
+    }
+
+    /// Opens a closed terminal again in the workspace you are looking at: a new shell in the folder
+    /// the old one was in, with its name, note and color.
+    pub fn reopen_recent(&mut self, recent_id: &str, cx: &mut Context<Self>) {
+        let Some(entry) = self.data.recent.iter().find(|r| r.id == recent_id).cloned() else { return };
+        let Some(ws_id) = self.active_id() else { return };
+        if self.ws(&ws_id).is_none_or(|w| w.parked) {
+            return;
+        }
+        let pane = Pane { id: new_id("p"), name: entry.name, note: entry.note, color: entry.color };
+        let pane_id = pane.id.clone();
+        if !entry.cwd.is_empty() {
+            self.data.pane_cwds.insert(pane_id.clone(), entry.cwd);
+        }
+        if let Some(ws) = self.ws_mut(&ws_id) {
+            ws.panes.push(pane);
+            ws.active_pane_id = Some(pane_id.clone());
+        }
+        self.data.recent.retain(|r| r.id != recent_id);
+        self.ensure_sessions(cx);
+        self.pending_focus = Some(pane_id);
+        self.changed(cx);
+    }
+
+    pub fn forget_recent(&mut self, recent_id: &str, cx: &mut Context<Self>) {
+        self.data.recent.retain(|r| r.id != recent_id);
+        self.changed(cx);
+    }
+
+    pub fn clear_recent(&mut self, cx: &mut Context<Self>) {
+        self.data.recent.clear();
+        self.changed(cx);
     }
 
     pub fn focus_pane(&mut self, pane_id: &str, cx: &mut Context<Self>) {
@@ -987,26 +1130,61 @@ impl AppState {
         self.changed(cx);
     }
 
-    /// Moves a terminal, with its shell, to the end of another workspace.
+    /// Takes a terminal out of the workspace it is in, leaving its shell running.
+    fn take_pane(&mut self, pane_id: &str) -> Option<Pane> {
+        let from = self.find_pane(pane_id).map(|(w, _)| w.id.clone())?;
+        let ws = self.ws_mut(&from)?;
+        let i = ws.panes.iter().position(|p| p.id == pane_id)?;
+        let pane = ws.panes.remove(i);
+        if ws.active_pane_id.as_deref() == Some(pane_id) {
+            ws.active_pane_id = ws.panes.first().map(|p| p.id.clone());
+        }
+        Some(pane)
+    }
+
+    /// Moves a terminal, with its shell, to the end of another workspace, in this window or any
+    /// other. A parked workspace takes it too, and the shell keeps running there until that workspace
+    /// is parked again (parking is what stops shells, not arriving in one).
     pub fn move_pane(&mut self, pane_id: &str, to: &str, cx: &mut Context<Self>) {
         let Some((from, _)) = self.find_pane(pane_id) else { return };
-        let from = from.id.clone();
-        if from == to || self.ws(to).is_none_or(|w| w.parked) {
+        if from.id == to || self.ws(to).is_none() {
             return;
         }
-        let mut moved = None;
-        if let Some(ws) = self.ws_mut(&from) {
-            if let Some(i) = ws.panes.iter().position(|p| p.id == pane_id) {
-                moved = Some(ws.panes.remove(i));
-                if ws.active_pane_id.as_deref() == Some(pane_id) {
-                    ws.active_pane_id = ws.panes.first().map(|p| p.id.clone());
-                }
-            }
-        }
-        if let Some(pane) = moved {
+        self.menu = None;
+        if let Some(pane) = self.take_pane(pane_id) {
             if let Some(ws) = self.ws_mut(to) {
                 ws.active_pane_id = Some(pane.id.clone());
                 ws.panes.push(pane);
+            }
+        }
+        self.changed(cx);
+    }
+
+    /// Moves a terminal into a workspace of its own, in the window you are working in, and goes there.
+    pub fn move_pane_to_new_workspace(&mut self, pane_id: &str, cx: &mut Context<Self>) {
+        let Some(pane) = self.take_pane(pane_id) else { return };
+        let n = self.all().len() + 1;
+        let mut ws = Workspace::new(format!("Workspace {n}"), &self.window_id);
+        ws.active_pane_id = Some(pane.id.clone());
+        let id = ws.id.clone();
+        ws.panes.push(pane);
+        self.all_mut().push(ws);
+        self.set_active_workspace(&id, cx);
+    }
+
+    /// Puts a terminal just before another one of the same workspace (the order of the sidebar).
+    pub fn place_pane_before(&mut self, pane_id: &str, before: &str, cx: &mut Context<Self>) {
+        if pane_id == before {
+            return;
+        }
+        for ws in self.all_mut() {
+            let from = ws.panes.iter().position(|p| p.id == pane_id);
+            let to = ws.panes.iter().position(|p| p.id == before);
+            if let (Some(from), Some(_)) = (from, to) {
+                let pane = ws.panes.remove(from);
+                let to = ws.panes.iter().position(|p| p.id == before).unwrap_or(ws.panes.len());
+                ws.panes.insert(to, pane);
+                break;
             }
         }
         self.changed(cx);

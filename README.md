@@ -18,7 +18,13 @@ the program is a few megabytes instead of a few hundred.
   it again with one click.
 - **More than one window.** Spread projects over several windows, pick a layout (columns, rows,
   grid, quarters, one big and a few small), drag a terminal's title onto another to swap them and drag
-  the line between them to resize.
+  any line between two terminals to resize them.
+- **Terminals go where you want.** Drag a terminal onto any workspace in the sidebar, or use the
+  three dots on its title to send it to a workspace in any window. It keeps running.
+- **Terminals name themselves.** One you did not name is called after what it is doing: its folder
+  and the program that runs there. Your own name always wins.
+- **Closed a terminal by mistake?** The Recent list in the sidebar opens it again with its name,
+  note, color and folder.
 - **Live monitors.** CPU, RAM, disk and network, plus a list of the busiest processes. Pop any of
   them out as a small window.
 - **A normal terminal.** It runs your own shell with your own settings. Keys behave like

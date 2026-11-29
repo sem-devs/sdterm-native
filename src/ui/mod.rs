@@ -20,7 +20,7 @@ use gpui::{
 };
 use gpui_terminal::TerminalView;
 
-use crate::model::{NetworkUnit, Settings, WindowBounds as SavedBounds, Workspace};
+use crate::model::{NetworkUnit, Pane, RecentPane, Settings, WindowBounds as SavedBounds, Workspace};
 use crate::resources::Sample;
 use crate::updater::UpdateStatus;
 use crate::state::{AppState, Edit, Menu, SettingsSection, View};
@@ -122,6 +122,14 @@ pub(crate) struct Snapshot {
     pub sidebar_collapsed: bool,
     pub view: View,
     pub show_parked: bool,
+    /// Whether the list of recently closed terminals is open.
+    pub show_recent: bool,
+    /// Terminals closed lately, the latest first.
+    pub recent: Vec<RecentPane>,
+    /// What each terminal without a name is called, from what it is doing.
+    pub auto_titles: HashMap<String, String>,
+    /// The workspaces a terminal can be sent to, in any window: id and what to call it.
+    pub movable: Vec<(String, String)>,
     pub workspaces: Vec<Workspace>,
     pub active: Option<Workspace>,
     pub views: HashMap<String, Entity<TerminalView>>,
@@ -182,6 +190,10 @@ impl Snapshot {
             sidebar_collapsed: state.collapsed_of(window_id),
             view: state.view_of(window_id),
             show_parked: state.show_parked,
+            show_recent: state.show_recent,
+            recent: state.data.recent.clone(),
+            auto_titles: state.auto_titles.clone(),
+            movable: movable_workspaces(state),
             workspaces: state.mine_of(window_id).into_iter().cloned().collect(),
             active: state.active_of(window_id).cloned(),
             open_windows: state.open_windows.clone(),
@@ -200,6 +212,33 @@ impl Snapshot {
             pane_editor,
         }
     }
+}
+
+/// What an app window is called: "1" for the first one, then its number.
+pub(crate) fn window_label(id: &str) -> String {
+    if id == "main" { "1".to_string() } else { id.trim_start_matches('w').to_string() }
+}
+
+/// The running workspaces of every window, for sending a terminal to one of them.
+fn movable_workspaces(state: &AppState) -> Vec<(String, String)> {
+    let several = state.open_windows.len() > 1;
+    state
+        .data
+        .workspaces
+        .as_ref()
+        .map(|w| w.workspaces.as_slice())
+        .unwrap_or_default()
+        .iter()
+        .filter(|w| !w.parked)
+        .map(|w| {
+            let label = if several {
+                format!("{} \u{b7} window {}", w.name, window_label(&w.window_id))
+            } else {
+                w.name.clone()
+            };
+            (w.id.clone(), label)
+        })
+        .collect()
 }
 
 /// A shortcut as it is written on this system: ⌘B on a Mac, Ctrl+Shift+B elsewhere.
@@ -365,13 +404,13 @@ impl Root {
             return;
         }
         self.pane_editor = wanted.and_then(|id| {
-            let (name, note, position) = {
+            let (name, note, placeholder) = {
                 let state = self.state.read(cx);
                 let (ws, i) = state.find_pane(&id)?;
-                (ws.panes[i].name.clone(), ws.panes[i].note.clone(), i + 1)
+                let auto = state.auto_titles.get(&id).map(String::as_str);
+                (ws.panes[i].name.clone(), ws.panes[i].note.clone(), crate::state::pane_label(&Pane::blank(), i, auto))
             };
-            let name_input =
-                cx.new(|cx| TextInput::new(&name, &format!("Terminal {position}"), false, true, window, cx));
+            let name_input = cx.new(|cx| TextInput::new(&name, &placeholder, false, true, window, cx));
             let note_input = cx.new(|cx| {
                 TextInput::new(&note, "What are you working on? Where did you leave off?", true, false, window, cx)
                     .with_rows(4)

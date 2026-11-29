@@ -8,11 +8,11 @@ use gpui::{
 use gpui_terminal::TerminalView;
 
 use super::parts::{
-    DividerDrag, DragGhost, Icon, NoGhost, PaneDrag, color_chip, icon, icon_button, icon_hover, menu_panel,
-    mini_icon_button, mix, overlay, text_button, tip,
+    DividerDrag, DragGhost, Icon, NoGhost, PaneDrag, color_chip, icon, icon_button, icon_hover, menu_item,
+    menu_panel, menu_separator, menu_title, mini_icon_button, mix, overlay, text_button, tip,
 };
 use super::{MAC, Snapshot, shortcut};
-use crate::layout::{self, Axis, Node};
+use crate::layout::{self, Axis, Node, Sizes};
 use crate::model::{LAYOUTS, LayoutId, PANE_COLORS, Pane, PaneColor, Workspace};
 use crate::state::{AppState, Edit, Menu, View, pane_label};
 use crate::text_input::TextInput;
@@ -231,7 +231,8 @@ fn layout_button(active: &Workspace, snap: &Snapshot, theme: &Theme, state: &Ent
             let ws_id = active.id.clone();
             let selected = active.layout == layout;
             // Quarters is the one layout that also works with fewer terminals: show it with two.
-            let preview = layout::compute(layout, if layout == LayoutId::Quarters { 2 } else { 4 }, None);
+            let preview =
+                layout::compute(layout, if layout == LayoutId::Quarters { 2 } else { 4 }, None, &Sizes::new());
             let hover_bg = theme.accent;
             grid = grid.child(
                 div()
@@ -267,7 +268,7 @@ fn layout_button(active: &Workspace, snap: &Snapshot, theme: &Theme, state: &Ent
                     div()
                         .text_size(px(12.))
                         .text_color(theme.muted_foreground)
-                        .child("Pick a layout. Drag a terminal's title onto another to swap them, and drag the line between them to resize."),
+                        .child("Pick a layout. Drag a terminal's title onto another to swap them, and drag any line between two terminals to resize them. Double-click a line to even them out."),
                 )
                 .child(grid),
         ));
@@ -336,7 +337,7 @@ fn parked_view(ws: &Workspace, snap: &Snapshot, theme: &Theme, state: &Entity<Ap
                         .flex_1()
                         .min_w(px(0.))
                         .gap_0p5()
-                        .child(div().font_weight(FontWeight::MEDIUM).child(pane_label(pane, i)))
+                        .child(div().font_weight(FontWeight::MEDIUM).child(pane_label(pane, i, None)))
                         .when(!pane.note.trim().is_empty(), |d| {
                             d.child(div().text_size(px(12.)).text_color(theme.muted_foreground).child(pane.note.clone()))
                         })
@@ -344,9 +345,13 @@ fn parked_view(ws: &Workspace, snap: &Snapshot, theme: &Theme, state: &Entity<Ap
                             d.child(div().truncate().text_size(px(11.)).text_color(theme.muted_foreground).child(folder))
                         }),
                 )
+                .when(snap.views.contains_key(&pane.id), |d| {
+                    d.child(div().flex_none().text_size(px(11.)).text_color(theme.muted_foreground).child("running"))
+                })
                 .children(reveal),
         );
     }
+    let running = ws.panes.iter().filter(|p| snap.views.contains_key(&p.id)).count();
     let (primary, primary_fg) = (theme.primary, theme.primary_foreground);
     let launch = div()
         .id("launch")
@@ -385,6 +390,13 @@ fn parked_view(ws: &Workspace, snap: &Snapshot, theme: &Theme, state: &Entity<Ap
                 .text_color(theme.muted_foreground)
                 .child("Parked. Its terminals are stopped, so it costs nothing. Names, notes, colors and folders are kept, and every terminal starts again where it left off."),
         )
+        .when(running > 0, |d| {
+            d.child(div().max_w(px(480.)).text_color(theme.muted_foreground).child(format!(
+                "{running} {} moved here and still running. Parking this workspace again stops {}.",
+                if running == 1 { "terminal was" } else { "terminals were" },
+                if running == 1 { "it" } else { "them" },
+            )))
+        })
         .child(launch)
         .child(list)
         .into_any_element()
@@ -481,7 +493,7 @@ fn pane_frame(
     let accent = theme.pane(pane.color);
     let (fg, muted) = (theme.foreground, theme.muted_foreground);
     let header_bg = if focused { mix(theme.muted, accent, 0.14) } else { theme.muted };
-    let label = pane_label(pane, index);
+    let label = pane_label(pane, index, snap.auto_titles.get(&pane.id).map(String::as_str));
 
     let fields = snap.pane_editor.as_ref().filter(|f| f.id == pane.id);
     let folder_name = if MAC { "Finder" } else { "Explorer" };
@@ -515,6 +527,8 @@ fn pane_frame(
         .child(
             div()
                 .flex_none()
+                .max_w(px(260.))
+                .truncate()
                 .font_weight(if focused { FontWeight::SEMIBOLD } else { FontWeight::NORMAL })
                 .child(label.clone()),
         )
@@ -545,6 +559,12 @@ fn pane_frame(
         },
     );
 
+    let (menu_state, menu_id) = (state.clone(), pane.id.clone());
+    let dots = mini_icon_button(("pane-menu", index), Icon::Dots, "More", theme, move |cx| {
+        cx.stop_propagation();
+        menu_state.update(cx, |s, cx| s.toggle_menu(Menu::Pane(menu_id.clone()), cx))
+    });
+
     let close = mini_icon_button(
         ("close-pane", index),
         Icon::X,
@@ -574,7 +594,7 @@ fn pane_frame(
             cx.new(|_| DragGhost { label: drag.label.clone(), color: drag.color })
         })
         .child(title)
-        .child(div().flex().flex_none().items_center().child(reveal).child(close));
+        .child(div().flex().flex_none().items_center().child(reveal).child(dots).child(close));
 
     let mut frame = div()
         .id(("pane", index))
@@ -602,7 +622,55 @@ fn pane_frame(
     if let Some(fields) = fields {
         frame = frame.child(details_editor(pane, fields.name.clone(), fields.note.clone(), theme, state));
     }
+    if matches!(&snap.menu, Some(Menu::Pane(id)) if *id == pane.id) {
+        frame = frame.child(pane_menu(pane, snap, theme, state));
+    }
     frame.into_any_element()
+}
+
+/// What the three dots of a terminal's title open: change it, send it to another workspace (of this
+/// window or any other), show its folder, close it.
+fn pane_menu(pane: &Pane, snap: &Snapshot, theme: &Theme, state: &Entity<AppState>) -> AnyElement {
+    let folder_name = if MAC { "Finder" } else { "Explorer" };
+    let mut panel = menu_panel(theme).top(px(34.)).right(px(6.)).w(px(236.));
+
+    let (edit_state, edit_id) = (state.clone(), pane.id.clone());
+    panel = panel.child(menu_item("pm-edit", "Name, note and color\u{2026}", theme, false, move |cx| {
+        edit_state.update(cx, |s, cx| s.begin_edit(Edit::PaneDetails(edit_id.clone()), cx))
+    }));
+
+    // Any workspace that is running, wherever it is shown.
+    let current = snap.workspaces.iter().find(|w| w.panes.iter().any(|p| p.id == pane.id)).map(|w| w.id.clone());
+    let targets: Vec<_> = snap.movable.iter().filter(|(id, _)| Some(id) != current.as_ref()).collect();
+    panel = panel.child(menu_title(theme, "Move to"));
+    for (i, (ws_id, label)) in targets.iter().take(10).enumerate() {
+        let (st, pane_id, ws_id) = (state.clone(), pane.id.clone(), ws_id.clone());
+        panel = panel.child(menu_item(("pm-move", i), label.clone(), theme, false, move |cx| {
+            st.update(cx, |s, cx| s.move_pane(&pane_id, &ws_id, cx))
+        }));
+    }
+    let (st, pane_id) = (state.clone(), pane.id.clone());
+    panel = panel.child(menu_item("pm-move-new", "New workspace", theme, false, move |cx| {
+        st.update(cx, |s, cx| s.move_pane_to_new_workspace(&pane_id, cx))
+    }));
+
+    panel = panel.child(menu_separator(theme));
+    let (reveal_state, reveal_id) = (state.clone(), pane.id.clone());
+    panel = panel.child(menu_item("pm-reveal", format!("Show folder in {folder_name}"), theme, false, move |cx| {
+        let folder = reveal_state.read(cx).pane_folder(&reveal_id);
+        if let Some(folder) = folder {
+            cx.reveal_path(&folder);
+        }
+        reveal_state.update(cx, |s, cx| s.close_menu(cx));
+    }));
+    let (close_state, close_id) = (state.clone(), pane.id.clone());
+    panel = panel.child(menu_item("pm-close", "Close terminal", theme, true, move |cx| {
+        close_state.update(cx, |s, cx| {
+            s.close_menu(cx);
+            s.close_pane(&close_id, cx)
+        })
+    }));
+    overlay(panel).into_any_element()
 }
 
 fn open_slot(theme: &Theme, state: &Entity<AppState>, n: usize) -> AnyElement {
@@ -649,8 +717,9 @@ fn build(
             *open_count += 1;
             open_slot(theme, state, *open_count)
         }
-        Node::Split { axis, divider, children } => {
+        Node::Split { axis, path, children } => {
             let gap = mix(theme.background, theme.foreground, 0.10);
+            let weights: Vec<f32> = children.iter().map(|(w, _)| *w).collect();
             let mut split = div().size_full().flex().gap_px().bg(gap);
             split = match axis {
                 Axis::Horizontal => split.flex_row(),
@@ -668,64 +737,77 @@ fn build(
                 cell.style().flex_grow = Some(*weight);
                 split = split.child(cell);
             }
-            let Some(divider) = *divider else { return split.into_any_element() };
 
-            // The line you can drag to resize the two regions.
+            // A line you can drag between every two neighbours, so any terminal can be resized.
             let horizontal = *axis == Axis::Horizontal;
-            let payload = DividerDrag { workspace: ws_id.to_string(), divider };
-            let (reset_state, reset_id) = (state.clone(), ws_id.to_string());
             let primary = theme.primary;
-            let mut handle = div()
-                .id(SharedString::from(format!("divider-{ws_id}")))
-                .group("divider")
-                .absolute()
-                .flex()
-                .items_center()
-                .justify_center()
-                .on_drag(payload, |_, _, _, cx| cx.new(|_| NoGhost))
-                .on_click(move |ev, _, cx| {
-                    if ev.click_count() >= 2 {
-                        reset_state.update(cx, |s, cx| s.reset_split(&reset_id, cx));
-                    }
-                });
-            let line = div().bg(transparent_black()).group_hover("divider", move |s| s.bg(primary.opacity(0.6)));
-            handle = if horizontal {
-                handle
-                    .top_0()
-                    .bottom_0()
-                    .w(px(8.))
-                    .left(relative(divider.at))
-                    .ml(px(-4.))
-                    .cursor(CursorStyle::ResizeLeftRight)
-                    .child(line.w(px(2.)).h_full())
-            } else {
-                handle
-                    .left_0()
-                    .right_0()
-                    .h(px(8.))
-                    .top(relative(divider.at))
-                    .mt(px(-4.))
-                    .cursor(CursorStyle::ResizeUpDown)
-                    .child(line.h(px(2.)).w_full())
-            };
+            let mut handles = Vec::new();
+            for (index, at) in layout::boundaries(&weights).into_iter().enumerate() {
+                let payload = DividerDrag {
+                    workspace: ws_id.to_string(),
+                    path: path.clone(),
+                    index,
+                    weights: weights.clone(),
+                };
+                let (reset_state, reset_id, reset_path) = (state.clone(), ws_id.to_string(), path.clone());
+                let mut handle = div()
+                    .id(SharedString::from(format!("divider-{ws_id}-{path}-{index}")))
+                    .group("divider")
+                    .absolute()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .on_drag(payload, |_, _, _, cx| cx.new(|_| NoGhost))
+                    .on_click(move |ev, _, cx| {
+                        if ev.click_count() >= 2 {
+                            reset_state.update(cx, |s, cx| s.reset_split_sizes(&reset_id, &reset_path, cx));
+                        }
+                    });
+                let line = div().bg(transparent_black()).group_hover("divider", move |s| s.bg(primary.opacity(0.6)));
+                handle = if horizontal {
+                    handle
+                        .top_0()
+                        .bottom_0()
+                        .w(px(8.))
+                        .left(relative(at))
+                        .ml(px(-4.))
+                        .cursor(CursorStyle::ResizeLeftRight)
+                        .child(line.w(px(2.)).h_full())
+                } else {
+                    handle
+                        .left_0()
+                        .right_0()
+                        .h(px(8.))
+                        .top(relative(at))
+                        .mt(px(-4.))
+                        .cursor(CursorStyle::ResizeUpDown)
+                        .child(line.h(px(2.)).w_full())
+                };
+                handles.push(handle);
+            }
+
             let drag_state = state.clone();
-            let axis = *axis;
+            let (axis, own_path, own_ws) = (*axis, path.clone(), ws_id.to_string());
             div()
-                .id(SharedString::from(format!("split-{ws_id}")))
+                .id(SharedString::from(format!("split-{ws_id}-{path}")))
                 .relative()
                 .size_full()
                 .on_drag_move::<DividerDrag>(move |ev, _, cx| {
                     let drag = ev.drag(cx).clone();
+                    // Every split hears every drag: only the one that owns the line acts on it.
+                    if drag.workspace != own_ws || drag.path != own_path {
+                        return;
+                    }
                     let (pos, origin, extent) = match axis {
                         Axis::Horizontal => (ev.event.position.x, ev.bounds.origin.x, ev.bounds.size.width),
                         Axis::Vertical => (ev.event.position.y, ev.bounds.origin.y, ev.bounds.size.height),
                     };
                     let pointer: f32 = (pos - origin) / extent;
-                    let value = layout::split_from_pointer(drag.divider, pointer);
-                    drag_state.update(cx, |s, cx| s.set_split(&drag.workspace, value, cx));
+                    let shares = layout::drag_boundary(&drag.weights, drag.index, pointer);
+                    drag_state.update(cx, |s, cx| s.set_split_sizes(&drag.workspace, &drag.path, shares, cx));
                 })
                 .child(split)
-                .child(handle)
+                .children(handles)
                 .into_any_element()
         }
     }
@@ -742,7 +824,7 @@ fn pane_grid(ws: &Workspace, snap: &Snapshot, theme: &Theme, state: &Entity<AppS
             })
         })
         .collect();
-    let tree = layout::compute(ws.layout, ws.panes.len(), ws.split);
+    let tree = layout::compute(ws.layout, ws.panes.len(), ws.split, &ws.sizes);
     let mut open = 0;
     build(&tree, &ws.id, &mut frames, &mut open, theme, state)
 }

@@ -12,6 +12,10 @@
   <key>CFBundleVersion</key><string>__VERSION__</string>
   <key>LSMinimumSystemVersion</key><string>12.0</string>
   <key>NSHighResolutionCapable</key><true/>
+  <!-- macOS 26 offers the code of an email or message in a menu next to the text cursor of any app,
+       and that menu takes the keyboard while it is open. A terminal never has a field for a code:
+       only fields that declare one should get it. -->
+  <key>NSAutoFillRequiresTextContentTypeForOneTimeCodeOnMac</key><true/>
   <key>NSDocumentsFolderUsageDescription</key><string>A terminal needs access to your folders to run commands there.</string>
   <key>NSDownloadsFolderUsageDescription</key><string>A terminal needs access to your folders to run commands there.</string>
   <key>NSDesktopFolderUsageDescription</key><string>A terminal needs access to your folders to run commands there.</string>

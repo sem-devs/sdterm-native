@@ -6,11 +6,11 @@ use gpui::{
 };
 
 use super::parts::{
-    Icon, PaneDrag, backdrop, color_chip, icon_button, icon_hover, menu_item, menu_panel, menu_separator,
-    menu_title, mini_icon_button, overlay, text_button,
+    DragGhost, Icon, PaneDrag, backdrop, color_chip, icon_button, icon_hover, menu_item, menu_panel,
+    menu_separator, menu_title, mini_icon_button, overlay, text_button, tip,
 };
-use super::{MAC, Snapshot, VERSION, shortcut};
-use crate::model::Workspace;
+use super::{MAC, Snapshot, VERSION, shortcut, window_label};
+use crate::model::{RecentPane, Workspace};
 use crate::state::{AppState, Edit, Menu, View, pane_label};
 use crate::theme::Theme;
 
@@ -67,6 +67,10 @@ pub fn sidebar(snap: &Snapshot, theme: &Theme, state: &Entity<AppState>) -> AnyE
                 y += 34.0;
             }
         }
+    }
+
+    if !snap.recent.is_empty() {
+        list = list.child(recent_section(snap, theme, state));
     }
 
     let new_ws = state.clone();
@@ -286,10 +290,6 @@ fn brand_logo(theme: &Theme) -> AnyElement {
         .into_any_element()
 }
 
-fn window_label(id: &str) -> String {
-    if id == "main" { "1".to_string() } else { id.trim_start_matches('w').to_string() }
-}
-
 fn workspace_menu(ws: &Workspace, row_y: f32, snap: &Snapshot, theme: &Theme, state: &Entity<AppState>) -> AnyElement {
     let id = ws.id.clone();
     let file_manager = if MAC { "Finder" } else { "Explorer" };
@@ -299,7 +299,9 @@ fn workspace_menu(ws: &Workspace, row_y: f32, snap: &Snapshot, theme: &Theme, st
     // Opens below the row, or above it when there is not enough room under it.
     let height = 300.0 + if ws.folder.is_empty() { 0.0 } else { 56.0 } + 28.0 * other.len() as f32;
     let upward = row_y + 32.0 + height > snap.window_height - 8.0 && row_y > height;
-    let mut panel = menu_panel(theme).right(px(4.)).w(px(256.));
+    // As wide as the row and inside it: a panel wider than the sidebar, anchored to the row's right
+    // edge, would run off the left side of the window.
+    let mut panel = menu_panel(theme).left(px(4.)).right(px(4.));
     panel = if upward { panel.bottom(px(30.)) } else { panel.top(px(30.)) };
 
     if matches!(&snap.menu, Some(Menu::ConfirmDelete(_))) {
@@ -458,7 +460,6 @@ fn pane_list(ws: &Workspace, snap: &Snapshot, theme: &Theme, state: &Entity<AppS
     if ws.parked || ws.panes.is_empty() {
         return div().into_any_element();
     }
-    let _ = snap;
     let mut list = div()
         .flex()
         .flex_col()
@@ -475,6 +476,10 @@ fn pane_list(ws: &Workspace, snap: &Snapshot, theme: &Theme, state: &Entity<AppS
         let state = state.clone();
         let (hover_bg, fg, muted) = (theme.accent.opacity(0.6), theme.foreground, theme.muted_foreground);
         let note = pane.note.lines().next().unwrap_or("").to_string();
+        let label = pane_label(pane, i, snap.auto_titles.get(&pane.id).map(String::as_str));
+        let (drop_state, drop_id) = (state.clone(), pane.id.clone());
+        let ghost = PaneDrag { id: pane.id.clone(), label: label.clone(), color: theme.pane(pane.color) };
+        let over_bg = theme.accent;
         list = list.child(
             div()
                 .id(("pane-item", i))
@@ -487,6 +492,12 @@ fn pane_list(ws: &Workspace, snap: &Snapshot, theme: &Theme, state: &Entity<AppS
                 .cursor_pointer()
                 .text_color(if current { fg } else { muted })
                 .hover(move |s| s.bg(hover_bg))
+                // Drag it onto a workspace to move it there, or onto another one to put it before.
+                .on_drag(ghost, |drag, _, _, cx| cx.new(|_| DragGhost { label: drag.label.clone(), color: drag.color }))
+                .drag_over::<PaneDrag>(move |s, _, _, _| s.bg(over_bg))
+                .on_drop(move |drag: &PaneDrag, _, cx| {
+                    drop_state.update(cx, |s, cx| s.place_pane_before(&drag.id, &drop_id, cx))
+                })
                 .child(div().mt(px(3.)).child(color_chip(theme, pane.color)))
                 .child(
                     div()
@@ -498,7 +509,7 @@ fn pane_list(ws: &Workspace, snap: &Snapshot, theme: &Theme, state: &Entity<AppS
                                 .truncate()
                                 .text_size(px(12.))
                                 .font_weight(FontWeight::MEDIUM)
-                                .child(pane_label(pane, i)),
+                                .child(label),
                         )
                         .when(!note.is_empty(), |d| {
                             d.child(div().truncate().text_size(px(11.)).text_color(muted).child(note))
@@ -510,6 +521,126 @@ fn pane_list(ws: &Workspace, snap: &Snapshot, theme: &Theme, state: &Entity<AppS
     list.into_any_element()
 }
 
+/// How long ago, in a few characters: "now", "5 min", "3 h", "2 d".
+fn ago(now: u64, then: u64) -> String {
+    let secs = now.saturating_sub(then);
+    match secs {
+        0..=59 => "now".to_string(),
+        60..=3599 => format!("{} min", secs / 60),
+        3600..=86_399 => format!("{} h", secs / 3600),
+        _ => format!("{} d", secs / 86_400),
+    }
+}
+
+/// The folder a closed terminal was in, as its last part.
+fn folder_of(recent: &RecentPane) -> String {
+    recent.cwd.trim_end_matches(['/', '\\']).rsplit(['/', '\\']).next().unwrap_or("").to_string()
+}
+
+/// The terminals closed lately, to open one again with its name, note, color and folder.
+fn recent_section(snap: &Snapshot, theme: &Theme, state: &Entity<AppState>) -> AnyElement {
+    let (fg, muted) = (theme.foreground, theme.muted_foreground);
+    let toggle = state.clone();
+    let header = div()
+        .id("recent-toggle")
+        .flex()
+        .items_center()
+        .gap_1p5()
+        .h(px(28.))
+        .px_2()
+        .mt_2()
+        .rounded_md()
+        .cursor_pointer()
+        .text_size(px(12.))
+        .font_weight(FontWeight::MEDIUM)
+        .text_color(muted)
+        .group("recent-toggle")
+        .hover(move |s| s.text_color(fg))
+        .tooltip(tip("Terminals you closed lately. Click one to open it again."))
+        .child(icon_hover(
+            if snap.show_recent { Icon::CaretDown } else { Icon::CaretRight },
+            12.,
+            muted,
+            fg,
+            "recent-toggle",
+        ))
+        .child(format!("Recent  {}", snap.recent.len()))
+        .on_click(move |_, _, cx| toggle.update(cx, |s, cx| s.toggle_recent_list(cx)));
+
+    let mut section = div().border_t_1().border_color(theme.border).mt_2().child(header);
+    if snap.show_recent {
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_secs());
+        let hover_bg = theme.accent.opacity(0.6);
+        for (i, recent) in snap.recent.iter().enumerate() {
+            let folder = folder_of(recent);
+            let detail = [folder, ago(now, recent.closed_at)]
+                .into_iter()
+                .filter(|part| !part.is_empty())
+                .collect::<Vec<_>>()
+                .join(" \u{b7} ");
+            let (open_state, open_id) = (state.clone(), recent.id.clone());
+            let (forget_state, forget_id) = (state.clone(), recent.id.clone());
+            let hint = if recent.note.trim().is_empty() { recent.cwd.clone() } else { recent.note.clone() };
+            section = section.child(
+                div()
+                    .id(("recent-item", i))
+                    .group("recent-row")
+                    .flex()
+                    .items_start()
+                    .gap_2()
+                    .px_2()
+                    .py_1()
+                    .rounded_md()
+                    .cursor_pointer()
+                    .text_color(muted)
+                    .hover(move |s| s.bg(hover_bg).text_color(fg))
+                    .tooltip(tip(hint))
+                    .child(div().mt(px(3.)).child(color_chip(theme, recent.color)))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .flex_1()
+                            .min_w(px(0.))
+                            .child(
+                                div()
+                                    .truncate()
+                                    .text_size(px(12.))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .child(recent.label()),
+                            )
+                            .child(div().truncate().text_size(px(11.)).text_color(muted).child(detail)),
+                    )
+                    .child(
+                        div()
+                            .flex_none()
+                            .opacity(0.0)
+                            .group_hover("recent-row", |s| s.opacity(1.0))
+                            .child(mini_icon_button(("recent-forget", i), Icon::X, "Remove from the list", theme, move |cx| {
+                                cx.stop_propagation();
+                                forget_state.update(cx, |s, cx| s.forget_recent(&forget_id, cx))
+                            })),
+                    )
+                    .on_click(move |_, _, cx| open_state.update(cx, |s, cx| s.reopen_recent(&open_id, cx))),
+            );
+        }
+        let clear = state.clone();
+        section = section.child(
+            div()
+                .flex()
+                .justify_end()
+                .px_2()
+                .py_1()
+                .child(text_button("recent-clear", "Clear list", theme, false, move |cx| {
+                    clear.update(cx, |s, cx| s.clear_recent(cx))
+                })),
+        );
+    }
+    section.into_any_element()
+}
+
 /// The click-away layer for whichever menu is open.
 pub fn menu_backdrop(snap: &Snapshot, state: &Entity<AppState>) -> Option<AnyElement> {
     if snap.menu.is_none() && snap.pane_editor.is_none() {
@@ -517,4 +648,20 @@ pub fn menu_backdrop(snap: &Snapshot, state: &Entity<AppState>) -> Option<AnyEle
     }
     let state = state.clone();
     Some(backdrop(move |cx| state.update(cx, |s, cx| s.dismiss_overlays(cx))))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::ago;
+
+    #[test]
+    fn a_time_ago_is_short() {
+        assert_eq!(ago(1000, 1000), "now");
+        assert_eq!(ago(1000, 990), "now");
+        assert_eq!(ago(1000, 1000 - 5 * 60), "5 min");
+        assert_eq!(ago(100_000, 100_000 - 3 * 3600), "3 h");
+        assert_eq!(ago(1_000_000, 1_000_000 - 2 * 86_400), "2 d");
+        // A clock that went back never panics.
+        assert_eq!(ago(10, 500), "now");
+    }
 }

@@ -6,7 +6,6 @@ use gpui::{
     SharedString, Window, deferred, div, px,
 };
 
-use crate::layout::Divider;
 use crate::model::PaneColor;
 use crate::theme::Theme;
 
@@ -273,11 +272,16 @@ pub struct PaneDrag {
     pub color: Hsla,
 }
 
-/// The line between two regions of a layout being dragged.
+/// A line between two neighbours of a layout being dragged.
 #[derive(Clone)]
 pub struct DividerDrag {
     pub workspace: String,
-    pub divider: Divider,
+    /// Which split of the layout the line belongs to (see `layout::Node::Split`).
+    pub path: String,
+    /// The line between child `index` and the next one.
+    pub index: usize,
+    /// The shares of the split's children when the drag began.
+    pub weights: Vec<f32>,
 }
 
 /// What follows the pointer while a terminal is dragged.

@@ -70,6 +70,13 @@ pub struct Pane {
     pub color: Option<PaneColor>,
 }
 
+impl Pane {
+    /// A terminal with no name, note or color (to ask what it would be called).
+    pub fn blank() -> Self {
+        Self { id: String::new(), name: String::new(), note: String::new(), color: None }
+    }
+}
+
 /// How a workspace arranges its terminals. `Auto` also stands for anything unknown.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
@@ -130,6 +137,10 @@ pub struct Workspace {
     /// Size of the main area (or the first of two) as a fraction, or none for the layout's default.
     #[serde(default)]
     pub split: Option<f64>,
+    /// What the user dragged: the share of each child of a split of the layout, by the split's
+    /// path (see `layout::Sizes`). Empty means the layout's own proportions.
+    #[serde(default, skip_serializing_if = "HashMap::is_empty")]
+    pub sizes: HashMap<String, Vec<f32>>,
     #[serde(default)]
     pub panes: Vec<Pane>,
     #[serde(default)]
@@ -143,6 +154,56 @@ fn main_window() -> String {
 fn auto_layout() -> LayoutId {
     LayoutId::Auto
 }
+
+/// A terminal that was closed, kept for a while so it can be brought back from the sidebar: its
+/// name, note, color and the folder it was in. The shell itself is gone; a new one starts there.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct RecentPane {
+    pub id: String,
+    /// The name the user gave it, if any.
+    pub name: String,
+    /// What it was doing when it closed (the folder and program), used when it has no name.
+    pub title: String,
+    pub note: String,
+    pub color: Option<PaneColor>,
+    pub cwd: String,
+    /// The workspace it was in.
+    pub workspace: String,
+    /// Seconds since 1970.
+    pub closed_at: u64,
+}
+
+impl Default for RecentPane {
+    fn default() -> Self {
+        Self {
+            id: String::new(),
+            name: String::new(),
+            title: String::new(),
+            note: String::new(),
+            color: None,
+            cwd: String::new(),
+            workspace: String::new(),
+            closed_at: 0,
+        }
+    }
+}
+
+impl RecentPane {
+    /// What to call it in a list: its name, what it was doing, or its folder.
+    pub fn label(&self) -> String {
+        for candidate in [self.name.trim(), self.title.trim()] {
+            if !candidate.is_empty() {
+                return candidate.to_string();
+            }
+        }
+        let folder = self.cwd.trim_end_matches(['/', '\\']).rsplit(['/', '\\']).next().unwrap_or("");
+        if folder.is_empty() { "Terminal".to_string() } else { folder.to_string() }
+    }
+}
+
+/// How many closed terminals are kept.
+pub const RECENT_LIMIT: usize = 30;
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -400,6 +461,8 @@ pub struct StoreData {
     /// Last known folder of each terminal's shell.
     pub pane_cwds: HashMap<String, String>,
     pub window_bounds: HashMap<String, WindowBounds>,
+    /// Closed terminals, the most recent first.
+    pub recent: Vec<RecentPane>,
 }
 
 // ---- Helpers ------------------------------------------------------------------------------
@@ -419,6 +482,7 @@ impl Workspace {
             folder: String::new(),
             layout: LayoutId::Auto,
             split: None,
+            sizes: HashMap::new(),
             panes: Vec::new(),
             active_pane_id: None,
         }
@@ -512,6 +576,30 @@ mod tests {
         assert_eq!(s.terminal.font_size, 32.0);
         assert_eq!(s.terminal.scrollback, 500);
         assert_eq!(s.resources.interval_ms, 2000);
+    }
+
+    #[test]
+    fn a_closed_terminal_is_named_after_its_name_its_work_or_its_folder() {
+        let mut r = RecentPane { cwd: "/Users/me/api/".into(), ..Default::default() };
+        assert_eq!(r.label(), "api");
+        r.title = "api · npm".into();
+        assert_eq!(r.label(), "api · npm");
+        r.name = "Billing".into();
+        assert_eq!(r.label(), "Billing");
+        assert_eq!(RecentPane::default().label(), "Terminal");
+    }
+
+    #[test]
+    fn files_without_sizes_or_recent_terminals_still_load() {
+        let data: StoreData = serde_json::from_str(ELECTRON_FILE).unwrap();
+        assert!(data.recent.is_empty());
+        assert!(data.workspaces.unwrap().workspaces[0].sizes.is_empty());
+        // And what was dragged survives a save.
+        let json = r#"{"workspaces": {"workspaces": [
+            {"id": "w", "name": "x", "sizes": {"0": [0.3, 0.7]}}]}}"#;
+        let data: StoreData = serde_json::from_str(json).unwrap();
+        let again: StoreData = serde_json::from_str(&serde_json::to_string(&data).unwrap()).unwrap();
+        assert_eq!(again.workspaces.unwrap().workspaces[0].sizes["0"], vec![0.3, 0.7]);
     }
 
     #[test]
