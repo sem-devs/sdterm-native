@@ -7,13 +7,16 @@ use gpui::{
 };
 use gpui_terminal::TerminalView;
 
+use std::cell::Cell;
+use std::rc::Rc;
+
 use super::parts::{
-    DividerDrag, DragGhost, Icon, NoGhost, PaneDrag, color_chip, icon, icon_button, icon_hover, menu_item,
+    DividerDrag, DragGhost, FreeDrag, Icon, NoGhost, PaneDrag, color_chip, icon, icon_button, icon_hover, menu_item,
     menu_panel, menu_separator, menu_title, mini_icon_button, mix, overlay, text_button, tip,
 };
 use super::{MAC, Snapshot, shortcut};
-use crate::layout::{self, Axis, Node, Sizes};
-use crate::model::{LAYOUTS, LayoutId, PANE_COLORS, Pane, PaneColor, Workspace};
+use crate::layout::{self, Axis, Edges, Node, Sizes};
+use crate::model::{FreeRect, LAYOUTS, LayoutId, PANE_COLORS, Pane, PaneColor, Workspace};
 use crate::state::{AppState, Edit, Menu, View, pane_label};
 use crate::text_input::TextInput;
 use crate::updater::UpdateStatus;
@@ -65,6 +68,7 @@ pub fn main_area(snap: Snapshot, theme: &Theme, state: &Entity<AppState>) -> Any
                     .flex()
                     .items_center()
                     .gap_1()
+                    .children(tidy_button(&active, theme, state))
                     .child(layout_button(&active, &snap, theme, state))
                     .child(icon_button("new-terminal", Icon::Plus, format!("New terminal ({})", shortcut("T")), theme, move |cx| {
                         new_pane.update(cx, |s, cx| s.add_pane(cx))
@@ -200,6 +204,54 @@ fn thumb(node: &Node, theme: &Theme) -> AnyElement {
     }
 }
 
+/// A miniature of the free layout: windows that overlap a little.
+fn free_thumb(theme: &Theme) -> AnyElement {
+    let window = |x: f32, y: f32, w: f32, h: f32| {
+        div()
+            .absolute()
+            .left(relative(x))
+            .top(relative(y))
+            .w(relative(w))
+            .h(relative(h))
+            .rounded(px(2.))
+            .border_1()
+            .border_color(theme.card)
+            .bg(theme.muted_foreground.opacity(0.45))
+    };
+    div()
+        .size_full()
+        .relative()
+        .child(window(0.0, 0.0, 0.62, 0.62))
+        .child(window(0.38, 0.3, 0.62, 0.7))
+        .into_any_element()
+}
+
+/// "Tidy up", in the free layout only: line the windows up again.
+fn tidy_button(active: &Workspace, theme: &Theme, state: &Entity<AppState>) -> Option<AnyElement> {
+    if active.layout != LayoutId::Free || active.panes.len() < 2 {
+        return None;
+    }
+    let (state, id) = (state.clone(), active.id.clone());
+    let (bg, fg) = (theme.accent, theme.foreground);
+    Some(
+        div()
+            .id("tidy-up")
+            .flex()
+            .items_center()
+            .h(px(28.))
+            .px_2()
+            .rounded_md()
+            .cursor_pointer()
+            .text_size(px(12.))
+            .text_color(theme.muted_foreground)
+            .hover(move |s| s.bg(bg).text_color(fg))
+            .tooltip(tip("Line the terminals up in a neat arrangement. You can move them again afterwards."))
+            .child("Tidy up")
+            .on_click(move |_, _, cx| state.update(cx, |s, cx| s.tidy_free(&id, cx)))
+            .into_any_element(),
+    )
+}
+
 fn layout_button(active: &Workspace, snap: &Snapshot, theme: &Theme, state: &Entity<AppState>) -> AnyElement {
     let open = snap.menu == Some(Menu::Layout);
     let toggle = state.clone();
@@ -247,7 +299,11 @@ fn layout_button(active: &Workspace, snap: &Snapshot, theme: &Theme, state: &Ent
                     .border_color(if selected { theme.primary } else { transparent_black() })
                     .cursor_pointer()
                     .hover(move |s| s.bg(hover_bg))
-                    .child(div().w(px(44.)).h(px(30.)).flex_none().child(thumb(&preview, theme)))
+                    .child(div().w(px(44.)).h(px(30.)).flex_none().child(if layout == LayoutId::Free {
+                        free_thumb(theme)
+                    } else {
+                        thumb(&preview, theme)
+                    }))
                     .child(div().text_size(px(12.)).child(layout.label()))
                     .on_click(move |_, _, cx| {
                         state.update(cx, |s, cx| {
@@ -268,7 +324,7 @@ fn layout_button(active: &Workspace, snap: &Snapshot, theme: &Theme, state: &Ent
                     div()
                         .text_size(px(12.))
                         .text_color(theme.muted_foreground)
-                        .child("Pick a layout. Drag a terminal's title onto another to swap them, and drag any line between two terminals to resize them. Double-click a line to even them out."),
+                        .child("Pick a layout. Drag a terminal's title onto another to swap them, and drag any line between two terminals to resize them. Double-click a line to even them out. In Free, windows go where you drop them and Tidy up lines them up again."),
                 )
                 .child(grid),
         ));
@@ -486,6 +542,7 @@ fn pane_frame(
     pane: &Pane,
     view: Entity<TerminalView>,
     focused: bool,
+    floating: Option<FreeRect>,
     snap: &Snapshot,
     theme: &Theme,
     state: &Entity<AppState>,
@@ -589,11 +646,25 @@ fn pane_frame(
         .bg(header_bg)
         .text_size(px(12.))
         .text_color(if focused { fg } else { muted })
-        .cursor(CursorStyle::OpenHand)
-        .on_drag(drag, |drag, _, _, cx| {
+        .cursor(CursorStyle::OpenHand);
+    // In a tiled layout the title is dragged onto another terminal or a workspace; in the free
+    // layout it moves the window.
+    let header = match floating {
+        Some(start) => header.on_drag(
+            FreeDrag {
+                workspace: snap.active.as_ref().map(|w| w.id.clone()).unwrap_or_default(),
+                pane: pane.id.clone(),
+                grab: Edges::default(),
+                start,
+                origin: Rc::new(Cell::new(None)),
+            },
+            |_, _, _, cx| cx.new(|_| NoGhost),
+        ),
+        None => header.on_drag(drag, |drag, _, _, cx| {
             cx.new(|_| DragGhost { label: drag.label.clone(), color: drag.color })
-        })
-        .child(title)
+        }),
+    }
+    .child(title)
         .child(div().flex().flex_none().items_center().child(reveal).child(dots).child(close));
 
     let mut frame = div()
@@ -813,14 +884,123 @@ fn build(
     }
 }
 
+/// The eight places of a floating window you can grab to resize it: four sides and four corners.
+fn grips(index: usize, ws_id: &str, pane: &str, rect: FreeRect) -> Vec<AnyElement> {
+    // (left, top, right, bottom) the grip moves, and its cursor.
+    let spec: [(bool, bool, bool, bool, CursorStyle); 8] = [
+        (true, false, false, false, CursorStyle::ResizeLeftRight),
+        (false, false, true, false, CursorStyle::ResizeLeftRight),
+        (false, true, false, false, CursorStyle::ResizeUpDown),
+        (false, false, false, true, CursorStyle::ResizeUpDown),
+        (true, true, false, false, CursorStyle::ResizeUpLeftDownRight),
+        (false, false, true, true, CursorStyle::ResizeUpLeftDownRight),
+        (false, true, true, false, CursorStyle::ResizeUpRightDownLeft),
+        (true, false, false, true, CursorStyle::ResizeUpRightDownLeft),
+    ];
+    spec.iter()
+        .enumerate()
+        .map(|(k, &(left, top, right, bottom, cursor))| {
+            let payload = FreeDrag {
+                workspace: ws_id.to_string(),
+                pane: pane.to_string(),
+                grab: Edges { left, top, right, bottom },
+                start: rect,
+                origin: Rc::new(Cell::new(None)),
+            };
+            let (edge, corner) = (px(6.), px(14.));
+            let mut grip = div().id(("grip", index * 8 + k)).absolute().cursor(cursor);
+            let sides = [left, top, right, bottom].iter().filter(|s| **s).count();
+            grip = if sides == 2 {
+                // A corner: a small square sitting over it.
+                let grip = grip.size(corner);
+                let grip = if left { grip.left(px(-3.)) } else { grip.right(px(-3.)) };
+                if top { grip.top(px(-3.)) } else { grip.bottom(px(-3.)) }
+            } else if left || right {
+                let grip = grip.w(edge).top(corner).bottom(corner);
+                if left { grip.left(px(-3.)) } else { grip.right(px(-3.)) }
+            } else {
+                let grip = grip.h(edge).left(corner).right(corner);
+                if top { grip.top(px(-3.)) } else { grip.bottom(px(-3.)) }
+            };
+            grip.on_drag(payload, |_, _, _, cx| cx.new(|_| NoGhost)).into_any_element()
+        })
+        .collect()
+}
+
+/// The free layout: every terminal a window at its own place, the one you are in on top.
+fn free_area(ws: &Workspace, snap: &Snapshot, theme: &Theme, state: &Entity<AppState>) -> AnyElement {
+    let mut order: Vec<usize> = (0..ws.panes.len()).collect();
+    order.sort_by_key(|i| ws.active_pane_id.as_deref() == Some(ws.panes[*i].id.as_str()));
+
+    let drag_state = state.clone();
+    let own_ws = ws.id.clone();
+    let mut area = div()
+        .id(SharedString::from(format!("free-{}", ws.id)))
+        .relative()
+        .size_full()
+        .overflow_hidden()
+        .on_drag_move::<FreeDrag>(move |ev, _, cx| {
+            let drag = ev.drag(cx).clone();
+            if drag.workspace != own_ws {
+                return;
+            }
+            let pos = ev.event.position;
+            let origin = match drag.origin.get() {
+                Some(origin) => origin,
+                None => {
+                    drag.origin.set(Some(pos));
+                    pos
+                }
+            };
+            let dx: f32 = (pos.x - origin.x) / ev.bounds.size.width;
+            let dy: f32 = (pos.y - origin.y) / ev.bounds.size.height;
+            let rect = if drag.grab == Edges::default() {
+                layout::move_rect(drag.start, dx, dy)
+            } else {
+                layout::resize_rect(drag.start, drag.grab, dx, dy)
+            };
+            drag_state.update(cx, |s, cx| s.set_free_rect(&drag.workspace, &drag.pane, rect, cx));
+        });
+    for i in order {
+        let pane = &ws.panes[i];
+        let Some(view) = snap.views.get(&pane.id) else { continue };
+        let rect = ws.free.get(&pane.id).copied().unwrap_or_else(|| layout::cascade(i));
+        let frame = pane_frame(i, pane, view.clone(), snap.focused.contains(&pane.id), Some(rect), snap, theme, state);
+        area = area.child(
+            div()
+                .absolute()
+                .left(relative(rect.x))
+                .top(relative(rect.y))
+                .w(relative(rect.w))
+                .h(relative(rect.h))
+                .child(
+                    div()
+                        .size_full()
+                        .overflow_hidden()
+                        .rounded(px(6.))
+                        .border_1()
+                        .border_color(theme.border)
+                        .bg(theme.background)
+                        .shadow_md()
+                        .child(frame),
+                )
+                .children(grips(i, &ws.id, &pane.id, rect)),
+        );
+    }
+    area.into_any_element()
+}
+
 fn pane_grid(ws: &Workspace, snap: &Snapshot, theme: &Theme, state: &Entity<AppState>) -> AnyElement {
+    if ws.layout == LayoutId::Free {
+        return free_area(ws, snap, theme, state);
+    }
     let mut frames: Vec<Option<AnyElement>> = ws
         .panes
         .iter()
         .enumerate()
         .map(|(i, pane)| {
             snap.views.get(&pane.id).map(|view| {
-                pane_frame(i, pane, view.clone(), snap.focused.contains(&pane.id), snap, theme, state)
+                pane_frame(i, pane, view.clone(), snap.focused.contains(&pane.id), None, snap, theme, state)
             })
         })
         .collect();

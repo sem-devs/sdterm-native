@@ -11,11 +11,12 @@ use std::time::Duration;
 use gpui::{AnyWindowHandle, App, AppContext, Context, Entity, Task};
 
 use crate::activity;
+use crate::layout;
 use crate::metrics::WidgetKind;
 use crate::resources::ResourceFeed;
 use crate::model::{
-    LayoutId, PANE_COLORS, Pane, PaneColor, PersistedWorkspaces, RECENT_LIMIT, RecentPane, Settings,
-    StoreData, Workspace, new_id,
+    FreeRect, LayoutId, PANE_COLORS, Pane, PaneColor, PersistedWorkspaces, RECENT_LIMIT, RecentPane,
+    Settings, StoreData, Workspace, new_id,
 };
 use crate::session::{self, Session};
 use crate::updater::{self, Offer, UpdateStatus};
@@ -207,6 +208,7 @@ impl AppState {
             _title_task: None,
         };
         state.ensure_active_exists();
+        state.normalize_free();
         state.ensure_sessions(cx);
         if let Some(id) = state.active().and_then(|w| w.active_pane_id.clone()) {
             state.pending_focus = Some(id);
@@ -448,6 +450,7 @@ impl AppState {
     // ---- Saving -------------------------------------------------------------------------
 
     fn changed(&mut self, cx: &mut Context<Self>) {
+        self.normalize_free();
         cx.notify();
         self.schedule_save(cx);
     }
@@ -679,11 +682,50 @@ impl AppState {
     }
 
     /// Another layout starts from its own proportions: what was dragged belonged to the old one.
+    /// The free layout starts from where the terminals are now, so nothing jumps.
     pub fn set_layout(&mut self, id: &str, layout: LayoutId, cx: &mut Context<Self>) {
         if let Some(ws) = self.ws_mut(id) {
+            if layout == LayoutId::Free && ws.layout != LayoutId::Free {
+                let rects = layout::tiled_rects(ws.layout, ws.panes.len(), ws.split, &ws.sizes);
+                ws.free = ws.panes.iter().zip(rects).filter_map(|(p, r)| Some((p.id.clone(), r?))).collect();
+            } else if layout != LayoutId::Free {
+                ws.free.clear();
+            }
             ws.layout = layout;
             ws.split = None;
             ws.sizes.clear();
+            self.changed(cx);
+        }
+    }
+
+    /// In the free layout: gives every terminal a place (a new one goes in cascade) and forgets the
+    /// places of terminals that are gone.
+    fn normalize_free(&mut self) {
+        for ws in self.all_mut().iter_mut().filter(|w| w.layout == LayoutId::Free) {
+            let ids: HashSet<&str> = ws.panes.iter().map(|p| p.id.as_str()).collect();
+            ws.free.retain(|id, _| ids.contains(id.as_str()));
+            for (i, pane) in ws.panes.iter().enumerate() {
+                ws.free.entry(pane.id.clone()).or_insert_with(|| layout::cascade(i));
+            }
+        }
+    }
+
+    /// Moves or resizes a floating terminal.
+    pub fn set_free_rect(&mut self, id: &str, pane: &str, rect: FreeRect, cx: &mut Context<Self>) {
+        if let Some(ws) = self.ws_mut(id) {
+            if ws.layout == LayoutId::Free && ws.free.get(pane) != Some(&rect) {
+                ws.free.insert(pane.to_string(), rect);
+                self.changed(cx);
+            }
+        }
+    }
+
+    /// "Tidy up": the floating terminals line up the way the automatic layout would put them. They
+    /// stay floating, so they can be moved again.
+    pub fn tidy_free(&mut self, id: &str, cx: &mut Context<Self>) {
+        if let Some(ws) = self.ws_mut(id) {
+            let rects = layout::tiled_rects(LayoutId::Auto, ws.panes.len(), None, &layout::Sizes::new());
+            ws.free = ws.panes.iter().zip(rects).filter_map(|(p, r)| Some((p.id.clone(), r?))).collect();
             self.changed(cx);
         }
     }

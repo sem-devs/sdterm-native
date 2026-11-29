@@ -1,10 +1,16 @@
 //! Small building blocks shared by the views: buttons, menus, drag previews.
 
+use std::cell::Cell;
+use std::rc::Rc;
+
 use gpui::prelude::*;
 use gpui::{
-    AnyElement, AnyView, App, AppContext, Context, Deferred, ElementId, FontWeight, Hsla, Render, Rgba,
-    SharedString, Window, deferred, div, px,
+    AnyElement, AnyView, App, AppContext, Context, Deferred, ElementId, FontWeight, Hsla, Pixels, Point, Render,
+    Rgba, SharedString, Window, deferred, div, px,
 };
+
+use crate::layout::Edges;
+use crate::model::FreeRect;
 
 use crate::model::PaneColor;
 use crate::theme::Theme;
@@ -282,6 +288,18 @@ pub struct DividerDrag {
     pub index: usize,
     /// The shares of the split's children when the drag began.
     pub weights: Vec<f32>,
+}
+
+/// A floating terminal being moved (no sides) or resized (the sides that follow the pointer).
+#[derive(Clone)]
+pub struct FreeDrag {
+    pub workspace: String,
+    pub pane: String,
+    pub grab: Edges,
+    /// Where the terminal was when the drag began.
+    pub start: FreeRect,
+    /// Where the pointer was when the drag began, noted by the first move.
+    pub origin: Rc<Cell<Option<Point<Pixels>>>>,
 }
 
 /// What follows the pointer while a terminal is dragged.

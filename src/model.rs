@@ -88,11 +88,13 @@ pub enum LayoutId {
     MainLeft,
     MainRight,
     MainTop,
+    /// Terminals as windows that float where the user put them.
+    Free,
     #[serde(other)]
     Auto,
 }
 
-pub const LAYOUTS: [LayoutId; 8] = [
+pub const LAYOUTS: [LayoutId; 9] = [
     LayoutId::Auto,
     LayoutId::Columns,
     LayoutId::Rows,
@@ -101,6 +103,7 @@ pub const LAYOUTS: [LayoutId; 8] = [
     LayoutId::MainLeft,
     LayoutId::MainRight,
     LayoutId::MainTop,
+    LayoutId::Free,
 ];
 
 impl LayoutId {
@@ -114,8 +117,18 @@ impl LayoutId {
             LayoutId::MainLeft => "Main on the left",
             LayoutId::MainRight => "Main on the right",
             LayoutId::MainTop => "Main on top",
+            LayoutId::Free => "Free",
         }
     }
+}
+
+/// Where a floating terminal is, as fractions of the area that holds them (0 to 1 from the top left).
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct FreeRect {
+    pub x: f32,
+    pub y: f32,
+    pub w: f32,
+    pub h: f32,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -141,6 +154,9 @@ pub struct Workspace {
     /// path (see `layout::Sizes`). Empty means the layout's own proportions.
     #[serde(default, skip_serializing_if = "HashMap::is_empty")]
     pub sizes: HashMap<String, Vec<f32>>,
+    /// The free layout: where each terminal floats, by terminal id. Empty in any other layout.
+    #[serde(default, skip_serializing_if = "HashMap::is_empty")]
+    pub free: HashMap<String, FreeRect>,
     #[serde(default)]
     pub panes: Vec<Pane>,
     #[serde(default)]
@@ -483,6 +499,7 @@ impl Workspace {
             layout: LayoutId::Auto,
             split: None,
             sizes: HashMap::new(),
+            free: HashMap::new(),
             panes: Vec::new(),
             active_pane_id: None,
         }
@@ -600,6 +617,23 @@ mod tests {
         let data: StoreData = serde_json::from_str(json).unwrap();
         let again: StoreData = serde_json::from_str(&serde_json::to_string(&data).unwrap()).unwrap();
         assert_eq!(again.workspaces.unwrap().workspaces[0].sizes["0"], vec![0.3, 0.7]);
+    }
+
+    #[test]
+    fn a_free_layout_keeps_where_each_terminal_floats() {
+        let json = r#"{"workspaces": {"workspaces": [
+            {"id": "w", "name": "x", "layout": "free",
+             "free": {"p1": {"x": 0.1, "y": 0.2, "w": 0.5, "h": 0.4}}}]}}"#;
+        let data: StoreData = serde_json::from_str(json).unwrap();
+        let ws = &data.workspaces.as_ref().unwrap().workspaces[0];
+        assert_eq!(ws.layout, LayoutId::Free);
+        assert_eq!(ws.free["p1"], FreeRect { x: 0.1, y: 0.2, w: 0.5, h: 0.4 });
+        let again: StoreData = serde_json::from_str(&serde_json::to_string(&data).unwrap()).unwrap();
+        assert_eq!(data, again);
+        // Any other layout writes no places at all.
+        let plain = r#"{"workspaces": {"workspaces": [{"id": "w", "name": "x"}]}}"#;
+        let data: StoreData = serde_json::from_str(plain).unwrap();
+        assert!(!serde_json::to_string(&data).unwrap().contains("\"free\""));
     }
 
     #[test]
