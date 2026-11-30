@@ -144,7 +144,7 @@ pub fn pane_label(pane: &Pane, index: usize, auto: Option<&str>) -> String {
     } else if let Some(auto) = auto.filter(|a| !a.trim().is_empty()) {
         auto.to_string()
     } else if pane.kind == PaneKind::Files && crate::ssh::Target::from_json(&pane.body).is_some() {
-        format!("Files \u{b7} {}", crate::ssh::Target::from_json(&pane.body).map(|t| t.label()).unwrap_or_default())
+        format!("Files - {}", crate::ssh::Target::from_json(&pane.body).map(|t| t.label()).unwrap_or_default())
     } else if !pane.kind.is_terminal() {
         pane.kind.default_title(&pane.target)
     } else {

@@ -627,7 +627,7 @@ impl EntityInputHandler for NotesView {
 /// A small button of the toolbar: a word or a sign, lit when what it does is on.
 fn tool(
     id: impl Into<gpui::ElementId>,
-    label: impl Into<SharedString>,
+    label: impl IntoElement,
     on: bool,
     hint: &'static str,
     theme: &Theme,
@@ -652,7 +652,7 @@ fn tool(
         .text_color(if on { primary } else { theme.foreground })
         .hover(move |s| s.bg(hover))
         .tooltip(super::super::parts::tip(hint))
-        .child(label.into())
+        .child(label)
         .on_click(move |_, _, cx| click(cx))
 }
 
@@ -705,7 +705,7 @@ impl Render for NotesView {
             .child(kind_btn("n-check", "\u{2611}", "To-do list", Kind::Check(false), matches!(kind_now, Kind::Check(_)), FontWeight::NORMAL))
             .child(kind_btn("n-quote", "\u{201c}", "Quote", Kind::Quote, kind_now == Kind::Quote, FontWeight::NORMAL))
             .child(kind_btn("n-codeblock", "{ }", "Code block", Kind::Code, kind_now == Kind::Code, FontWeight::NORMAL))
-            .child(tool("n-rule", "\u{2014}", false, "Dividing line", &theme, FontWeight::NORMAL, act(&view, |v, cx| v.insert_rule(cx))))
+            .child(tool("n-rule", div().w(px(12.)).h(px(2.)).rounded_full().bg(theme.foreground), false, "Dividing line", &theme, FontWeight::NORMAL, act(&view, |v, cx| v.insert_rule(cx))))
             .child(div().flex_1());
 
         // The page: one row for each block.

@@ -308,11 +308,15 @@ pub struct PaneDrag {
     pub color: Hsla,
 }
 
-/// A file or folder of the files pane being dragged: dropped on a terminal, it types its path.
+/// A file or folder of the files pane being dragged: dropped on a terminal, it types its path;
+/// dropped on the files of another computer (or of this one), it is copied there.
 #[derive(Clone)]
 pub struct PathDrag {
     pub path: std::path::PathBuf,
     pub label: String,
+    pub is_dir: bool,
+    /// The computer it is on, when that is not this one.
+    pub computer: Option<crate::ssh::Target>,
 }
 
 /// A line between two neighbours of a layout being dragged.

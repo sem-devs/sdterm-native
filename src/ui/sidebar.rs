@@ -587,7 +587,7 @@ fn recent_section(snap: &Snapshot, theme: &Theme, state: &Entity<AppState>) -> A
                 .into_iter()
                 .filter(|part| !part.is_empty())
                 .collect::<Vec<_>>()
-                .join(" \u{b7} ");
+                .join(", ");
             let (open_state, open_id) = (state.clone(), recent.id.clone());
             let (forget_state, forget_id) = (state.clone(), recent.id.clone());
             let hint = if recent.note.trim().is_empty() { recent.cwd.clone() } else { recent.note.clone() };

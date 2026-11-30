@@ -602,7 +602,7 @@ impl Render for OfficeView {
                             };
                             let who = seat.agent.map(|a| a.label().to_string()).or_else(|| seat.program.clone());
                             let sub = match who {
-                                Some(who) => format!("{who} \u{b7} {state}"),
+                                Some(who) => format!("{who} - {state}"),
                                 None => state.to_string(),
                             };
                             paint_text(window, cx, &seat.label, (at.0, at.1 - 8.0), 12.0, ink, true, Some(plate));
@@ -789,7 +789,7 @@ impl Render for OfficeView {
                         cx.notify()
                     })
                 }))
-                .child(div().px_2().text_size(px(11.)).text_color(muted).child("Drag to turn \u{b7} right-drag to move \u{b7} scroll to zoom \u{b7} double-click to open \u{b7} Esc to leave")),
+                .child(div().px_2().text_size(px(11.)).text_color(muted).child("Drag to turn, right-drag to move, scroll to zoom, double-click to open, Esc to leave")),
         );
 
         // The person you clicked: how they look, and a way to their terminal.
@@ -869,7 +869,7 @@ impl Render for OfficeView {
                                     })
                                 })),
                         )
-                        .child(div().text_color(muted).child(format!("{who} \u{b7} {status}")))
+                        .child(div().text_color(muted).child(format!("{who} - {status}")))
                         .child(section("Shirt"))
                         .child(shirts)
                         .child(section("Hair color"))

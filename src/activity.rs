@@ -1,7 +1,7 @@
 //! What a terminal is doing right now, as a short title.
 //!
 //! A terminal without a name of its own is called after its work: the folder it is in and the
-//! program that runs there ("api · npm", "sdterm-native · ✳ Claude Code"), or just the folder while
+//! program that runs there ("api - npm", "sdterm-native - ✳ Claude Code"), or just the folder while
 //! the shell waits at its prompt. The title the program sets (OSC 0 or 2) is used only while a
 //! program other than the shell runs: at the prompt it is the shell's own "user@host:~/dir".
 
@@ -72,7 +72,7 @@ pub fn compose(cwd: Option<&str>, osc: &str, program: Option<&str>, home: Option
     });
     let title = match (folder, doing) {
         (Some(folder), Some(doing)) if doing.contains(&folder) => doing,
-        (Some(folder), Some(doing)) => format!("{folder} \u{b7} {doing}"),
+        (Some(folder), Some(doing)) => format!("{folder} - {doing}"),
         (Some(folder), None) => folder,
         (None, Some(doing)) => doing,
         (None, None) => return None,
@@ -220,14 +220,14 @@ mod tests {
 
     #[test]
     fn a_running_program_is_added_to_the_folder() {
-        assert_eq!(compose(Some("/Users/me/api"), "", Some("npm"), HOME).as_deref(), Some("api \u{b7} npm"));
+        assert_eq!(compose(Some("/Users/me/api"), "", Some("npm"), HOME).as_deref(), Some("api - npm"));
         // What the program calls itself wins over its file name.
         assert_eq!(
             compose(Some("/Users/me/api"), "\u{2733} Claude Code", Some("node"), HOME).as_deref(),
-            Some("api \u{b7} \u{2733} Claude Code")
+            Some("api - \u{2733} Claude Code")
         );
         // But a shell's own prompt title is not what the program says.
-        assert_eq!(compose(Some("/Users/me/api"), "me@mac: ~/api", Some("vim"), HOME).as_deref(), Some("api \u{b7} vim"));
+        assert_eq!(compose(Some("/Users/me/api"), "me@mac: ~/api", Some("vim"), HOME).as_deref(), Some("api - vim"));
     }
 
     #[test]
@@ -257,7 +257,7 @@ mod tests {
         assert_eq!(agent_of("Gemini.exe", ""), Some(Agent::Gemini));
         assert_eq!(agent_of("aider", ""), Some(Agent::Aider));
         assert_eq!(agent_of("cursor-agent", ""), Some(Agent::Cursor));
-        assert_eq!(agent_of("node", "Codex \u{b7} api"), Some(Agent::Codex));
+        assert_eq!(agent_of("node", "Codex - api"), Some(Agent::Codex));
         // Programs that merely sound alike are not agents.
         for other in ["node", "vim", "npm", "cursor", "amplitude", "python3"] {
             assert_eq!(agent_of(other, "my server"), None, "{other}");

@@ -31,9 +31,12 @@ the program is a few megabytes instead of a few hundred.
   windows like the rest: name them, colour them, move them between workspaces.
 - **The files of the computer you ssh into.** When a terminal connects with `ssh`, a files pane for
   that computer opens beside it, and closes when you disconnect. It uses the same command line, keys
-  and `~/.ssh/config` as the terminal, never asks for a password (a computer that needs one says so),
-  can copy a file to your Downloads, and a path dragged from it into the terminal is a path on that
-  computer. It can be turned off in Settings.
+  and `~/.ssh/config` as the terminal, never asks for a password (a computer that needs one says so).
+  Double-click a file to open it (a read-only copy, with your own program), pick several with Cmd or
+  Shift, and copy files or whole folders to your computer (Download, or Copy to a folder), copy a
+  file's text to the clipboard, or copy paths. Drop files from the desktop or from your own files
+  pane to copy them onto that computer, and drag from it into your files pane to copy them here. A
+  path dragged into the terminal is a path on that computer. It can be turned off in Settings.
 - **Notes like a word processor.** You write on a page, not in a file: headings, bold, italic, lists,
   to-do boxes you can tick, quotes and code, set from a toolbar or with Cmd+B, Cmd+I and the usual
   keys. Typing `- `, `1. `, `# ` or `> ` at the start of a line begins a list, a heading or a quote.

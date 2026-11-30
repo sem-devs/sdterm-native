@@ -466,7 +466,7 @@ impl Render for GitView {
                                                         .text_color(primary)
                                                         .child(r.clone())
                                                 }))
-                                                .child(div().flex_none().text_size(px(11.)).text_color(muted).child(format!("{} \u{b7} {}", c.author, c.when)))
+                                                .child(div().flex_none().text_size(px(11.)).text_color(muted).child(format!("{}, {}", c.author, c.when)))
                                                 .on_click(cx.listener(move |this, _, _, cx| this.pick(Pick::Commit(hash.clone()), cx)))
                                         })
                                         .collect::<Vec<_>>()

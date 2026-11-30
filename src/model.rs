@@ -108,7 +108,7 @@ impl PaneKind {
             PaneKind::Web => host_of(target),
             _ => String::new(),
         };
-        if detail.is_empty() { self.label().to_string() } else { format!("{} \u{b7} {detail}", self.label()) }
+        if detail.is_empty() { self.label().to_string() } else { format!("{} - {detail}", self.label()) }
     }
 }
 
@@ -784,8 +784,8 @@ mod tests {
     fn a_closed_terminal_is_named_after_its_name_its_work_or_its_folder() {
         let mut r = RecentPane { cwd: "/Users/me/api/".into(), ..Default::default() };
         assert_eq!(r.label(), "api");
-        r.title = "api · npm".into();
-        assert_eq!(r.label(), "api · npm");
+        r.title = "api - npm".into();
+        assert_eq!(r.label(), "api - npm");
         r.name = "Billing".into();
         assert_eq!(r.label(), "Billing");
         assert_eq!(RecentPane::default().label(), "Terminal");
@@ -845,10 +845,10 @@ mod tests {
 
     #[test]
     fn a_tool_pane_is_called_after_what_it_shows() {
-        assert_eq!(PaneKind::Files.default_title("/Users/me/api/"), "Files \u{b7} api");
+        assert_eq!(PaneKind::Files.default_title("/Users/me/api/"), "Files - api");
         assert_eq!(PaneKind::Git.default_title(""), "Git");
         assert_eq!(PaneKind::Notes.default_title("ignored"), "Notes");
-        assert_eq!(PaneKind::Web.default_title("https://www.example.com/a?b=1"), "Web \u{b7} example.com");
+        assert_eq!(PaneKind::Web.default_title("https://www.example.com/a?b=1"), "Web - example.com");
         assert_eq!(host_of("localhost:3000/x"), "localhost:3000");
     }
 

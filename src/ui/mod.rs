@@ -247,7 +247,7 @@ fn movable_workspaces(state: &AppState) -> Vec<(String, String)> {
         .filter(|w| !w.parked)
         .map(|w| {
             let label = if several {
-                format!("{} \u{b7} window {}", w.name, window_label(&w.window_id))
+                format!("{} - window {}", w.name, window_label(&w.window_id))
             } else {
                 w.name.clone()
             };
@@ -341,7 +341,7 @@ impl Root {
                         .and_then(|id| state.sessions.get(id))
                         .map(|s| s.view.read(cx).title().trim().to_string())
                         .unwrap_or_default();
-                    if program.is_empty() { ws.name.clone() } else { format!("{} \u{b7} {}", ws.name, program) }
+                    if program.is_empty() { ws.name.clone() } else { format!("{} - {}", ws.name, program) }
                 }
                 None => "sdterm".to_string(),
             }

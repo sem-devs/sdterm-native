@@ -511,6 +511,10 @@ pub struct TerminalView {
     /// The right-click menu, where it was opened (relative to the terminal).
     menu: Option<Point<Pixels>>,
 
+    /// When a click went to a program that asked for the mouse instead of selecting text: the
+    /// reminder that Shift selects is shown for a few seconds.
+    mouse_hint: Option<Instant>,
+
     /// The title the program set (OSC 0 or 2).
     title: String,
     /// When the program last wrote to the terminal, to tell a busy one from a quiet one.
@@ -747,6 +751,7 @@ impl TerminalView {
             hover_link: None,
             search: Search::default(),
             menu: None,
+            mouse_hint: None,
             title: String::new(),
             _reader_task: reader_task,
             resize_callback: None,
@@ -1163,6 +1168,26 @@ impl TerminalView {
         )
     }
 
+    /// A program that asks for the mouse (tmux, vim, a full-screen assistant, often over ssh) gets
+    /// the clicks, so dragging does not select text. Say how to select anyway, for a few seconds.
+    fn remind_shift_selects(&mut self, cx: &mut Context<Self>) {
+        const SHOWN: Duration = Duration::from_secs(5);
+        if self.mouse_hint.is_some_and(|t| t.elapsed() < SHOWN) {
+            return;
+        }
+        self.mouse_hint = Some(Instant::now());
+        cx.spawn(async move |this: WeakEntity<Self>, cx: &mut AsyncApp| {
+            cx.background_executor().timer(SHOWN).await;
+            this.update(cx, |view, cx| {
+                view.mouse_hint = None;
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+        cx.notify();
+    }
+
     /// Handle mouse down events: a click focuses the terminal and starts a selection, or goes to
     /// the program when it asks for the mouse (hold Shift to select anyway).
     fn on_mouse_down(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
@@ -1180,6 +1205,7 @@ impl TerminalView {
         let (point, side) = self.grid_point(event.position);
 
         if self.tracks_mouse() && !event.modifiers.shift {
+            self.remind_shift_selects(cx);
             let mods = crate::mouse::encode_modifiers(false, event.modifiers.alt, event.modifiers.control);
             let screen = self.screen_point(point);
             if let Some(bytes) = crate::mouse::mouse_button_report(
@@ -1992,6 +2018,43 @@ impl Render for TerminalView {
             _ => None,
         };
 
+        let select_hint = match (self.mouse_hint, overlay_colors) {
+            (Some(_), None) => {
+                let (bg, fg) = {
+                    let term = state_arc.lock();
+                    let colors = term.colors();
+                    use alacritty_terminal::vte::ansi::{Color as TermColor, NamedColor};
+                    (
+                        renderer.palette.resolve(TermColor::Named(NamedColor::Background), colors),
+                        renderer.palette.resolve(TermColor::Named(NamedColor::Foreground), colors),
+                    )
+                };
+                Some(
+                    div()
+                        .absolute()
+                        .bottom(px(12.))
+                        .left_0()
+                        .right_0()
+                        .flex()
+                        .justify_center()
+                        .child(
+                            div()
+                                .px_3()
+                                .py_1()
+                                .rounded_lg()
+                                .border_1()
+                                .border_color(fg.opacity(0.25))
+                                .bg(bg.blend(fg.opacity(0.12)))
+                                .text_color(fg)
+                                .text_size(px(13.))
+                                .font_family(".SystemUIFont")
+                                .child("This program uses the mouse. Hold Shift while dragging to select text, then copy."),
+                        ),
+                )
+            }
+            _ => None,
+        };
+
         div()
             .size_full()
             .relative()
@@ -2116,6 +2179,7 @@ impl Render for TerminalView {
             )
             .children(search_bar)
             .children(context_menu)
+            .children(select_hint)
     }
 }
 

@@ -53,9 +53,15 @@ says which computer (and the options needed to reach it again). After two looks 
 `AppState::sync_ssh_links` opens a files pane beside the terminal (`Pane::body` holds the target as
 JSON, `Pane::target` the folder on the other computer) and closes it when the connection ends. The
 view asks for folders in the background with the user's own `ssh` (`BatchMode`, a shared connection kept
-for two minutes), so nothing here can hang the window or ask for a password. To try it for real,
-run a throwaway `sshd` on a high port and `cargo test it_lists_the_files_of_a_real_computer -- --ignored`
-with `SDTERM_SSH_TEST` and `SDTERM_SSH_DIR` set (see the test).
+for two minutes), so nothing here can hang the window or ask for a password. Files go over that same
+connection: `cat` for one file, `tar` at both ends for a folder (unpacked aside and renamed, so a failed
+copy leaves nothing), and uploads refuse to overwrite (`set -C`, or a new folder). A file that is
+opened is a read-only copy under the system temp folder (`sdterm-ssh/<hash>/<name>`); changes made in
+it are not sent back. Remote commands run under `sh -c` so the other computer's login shell does not
+matter. To try it for real, run a throwaway `sshd` on a high port as yourself (own host key,
+`UsePAM no`, `AuthorizedKeysFile` in a scratch folder) and
+`cargo test it_lists_the_files_of_a_real_computer -- --ignored` with `SDTERM_SSH_TEST` and
+`SDTERM_SSH_DIR` set (see the test): it covers listing, open, text, folders both ways and uploads.
 
 ## The notes editor
 
@@ -96,11 +102,14 @@ build prints a trace of the text input protocol (`[ime]` lines) to stderr.
 3. The "Build" workflow builds the Linux and Windows downloads (run it by hand: Actions, Build, or
    `gh workflow run build.yml --repo sem-devs/sdterm-native`; a pushed tag like `v0.2.0` runs it too).
    Fetch them next to the Mac files: `gh run download <run id> --repo sem-devs/sdterm-native -D dist/<version>`.
-4. Publish for installed apps: `cd scripts && npm install`, then
-   `BLOB_READ_WRITE_TOKEN=... node scripts/publish-update.mjs dist/<version>`. It checks every feed
-   against the files it names, uploads the files and then the three feeds.
-5. Put the installers on the website (`scripts/upload-sdterm-downloads.mjs` in the website repo) and
-   create the GitHub release with the same files.
+4. and 5. Put the installers on the website and publish the update feeds: `scripts/publish-release.sh <version>`
+   does both (it reads the store's token from `BLOB_READ_WRITE_TOKEN` or the website's `.env`, checks the
+   files online against the ones in `dist/<version>`, and only then publishes the feeds). By hand, that is
+   `cd scripts && npm install`, then `BLOB_READ_WRITE_TOKEN=... node scripts/publish-update.mjs dist/<version>`
+   for the feeds (it checks every feed against the files it names, uploads the files and then the three
+   feeds) and `scripts/upload-sdterm-downloads.mjs` in the website repo for the installers.
+6. Create the GitHub release with the same files, and set `SDTERM_VERSION` in the website's
+   `lib/sdterm-downloads.ts`.
 
 What the workflow produces (in `dist/`, as two artifacts):
 
