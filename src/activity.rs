@@ -80,9 +80,85 @@ pub fn compose(cwd: Option<&str>, osc: &str, program: Option<&str>, home: Option
     Some(clip(&title))
 }
 
+/// The AI coding agents we know by name. Anything else that runs is just a program.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum Agent {
+    Claude,
+    Codex,
+    Gemini,
+    Aider,
+    OpenCode,
+    Cursor,
+    Copilot,
+    Goose,
+    Qwen,
+}
+
+impl Agent {
+    pub fn label(self) -> &'static str {
+        match self {
+            Agent::Claude => "Claude Code",
+            Agent::Codex => "Codex",
+            Agent::Gemini => "Gemini CLI",
+            Agent::Aider => "Aider",
+            Agent::OpenCode => "OpenCode",
+            Agent::Cursor => "Cursor Agent",
+            Agent::Copilot => "Copilot CLI",
+            Agent::Goose => "Goose",
+            Agent::Qwen => "Qwen Code",
+        }
+    }
+}
+
+/// Which agent runs in a terminal, from the program's name or the title it sets ("\u{2733} Claude Code":
+/// Claude Code runs as `node` on some installs, so its name alone says nothing).
+pub fn agent_of(program: &str, osc: &str) -> Option<Agent> {
+    let name = program.trim().to_ascii_lowercase();
+    let name = name.strip_suffix(".exe").unwrap_or(&name);
+    let by_name = match name {
+        n if n.contains("claude") => Some(Agent::Claude),
+        n if n.contains("codex") => Some(Agent::Codex),
+        n if n.contains("gemini") => Some(Agent::Gemini),
+        "aider" => Some(Agent::Aider),
+        "opencode" => Some(Agent::OpenCode),
+        "cursor-agent" => Some(Agent::Cursor),
+        "copilot" | "github-copilot" => Some(Agent::Copilot),
+        "goose" => Some(Agent::Goose),
+        "qwen" | "qwen-code" => Some(Agent::Qwen),
+        _ => None,
+    };
+    by_name.or_else(|| {
+        let title = osc.to_ascii_lowercase();
+        if title.contains("claude code") || title.contains("claude") && title.starts_with('\u{2733}') {
+            Some(Agent::Claude)
+        } else if title.contains("codex") {
+            Some(Agent::Codex)
+        } else if title.contains("gemini") {
+            Some(Agent::Gemini)
+        } else {
+            None
+        }
+    })
+}
+
+/// A program that runs in a terminal's foreground, and the agent it is when it is one.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Program {
+    pub name: String,
+    pub agent: Option<Agent>,
+}
+
+/// What the terminals are doing: their titles, and the program in front of each one that is not at its
+/// prompt, by terminal id.
+#[derive(Default, PartialEq)]
+pub struct Observed {
+    pub titles: HashMap<String, String>,
+    pub programs: HashMap<String, Program>,
+}
+
 /// The titles of the terminals, by terminal id. The look-up of program names is the slow part
 /// (it asks the system), so this runs away from the interface.
-pub fn titles(probes: Vec<Probe>) -> HashMap<String, String> {
+pub fn observe(probes: Vec<Probe>) -> Observed {
     let home = dirs::home_dir().map(|h| h.to_string_lossy().to_string());
     let running: Vec<Pid> = probes
         .iter()
@@ -95,19 +171,28 @@ pub fn titles(probes: Vec<Probe>) -> HashMap<String, String> {
             system.refresh_processes(ProcessesToUpdate::Some(&running), true);
         }
     }
-    probes
-        .into_iter()
-        .filter_map(|probe| {
-            let program = probe
-                .foreground
-                .filter(|fg| Some(*fg) != probe.shell)
-                .and_then(|fg| system.as_ref()?.process(Pid::from_u32(fg)))
-                .map(|p| p.name().to_string_lossy().to_string())
-                .filter(|name| !name.is_empty() && !is_shell(name));
-            compose(probe.cwd.as_deref(), &probe.osc, program.as_deref(), home.as_deref())
-                .map(|title| (probe.pane, title))
-        })
-        .collect()
+    let mut seen = Observed::default();
+    for probe in probes {
+        let program = probe
+            .foreground
+            .filter(|fg| Some(*fg) != probe.shell)
+            .and_then(|fg| system.as_ref()?.process(Pid::from_u32(fg)))
+            .map(|p| p.name().to_string_lossy().to_string())
+            .filter(|name| !name.is_empty() && !is_shell(name));
+        if let Some(name) = &program {
+            // On Windows nothing tells the foreground program: the title is all there is.
+            seen.programs.insert(
+                probe.pane.clone(),
+                Program { name: name.clone(), agent: agent_of(name, &probe.osc) },
+            );
+        } else if let Some(agent) = agent_of("", &probe.osc).filter(|_| probe.foreground.is_none()) {
+            seen.programs.insert(probe.pane.clone(), Program { name: agent.label().to_string(), agent: Some(agent) });
+        }
+        if let Some(title) = compose(probe.cwd.as_deref(), &probe.osc, program.as_deref(), home.as_deref()) {
+            seen.titles.insert(probe.pane, title);
+        }
+    }
+    seen
 }
 
 #[cfg(test)]
@@ -153,6 +238,21 @@ mod tests {
         let title = compose(Some("/a/b"), &long, Some("node"), HOME).unwrap();
         assert_eq!(title.chars().count(), MAX_CHARS);
         assert!(title.ends_with('\u{2026}'));
+    }
+
+    #[test]
+    fn agents_are_known_by_their_program_or_their_title() {
+        assert_eq!(agent_of("claude", ""), Some(Agent::Claude));
+        assert_eq!(agent_of("node", "\u{2733} Claude Code"), Some(Agent::Claude));
+        assert_eq!(agent_of("codex", ""), Some(Agent::Codex));
+        assert_eq!(agent_of("Gemini.exe", ""), Some(Agent::Gemini));
+        assert_eq!(agent_of("aider", ""), Some(Agent::Aider));
+        assert_eq!(agent_of("cursor-agent", ""), Some(Agent::Cursor));
+        assert_eq!(agent_of("node", "Codex \u{b7} api"), Some(Agent::Codex));
+        // Programs that merely sound alike are not agents.
+        for other in ["node", "vim", "npm", "cursor", "amplitude", "python3"] {
+            assert_eq!(agent_of(other, "my server"), None, "{other}");
+        }
     }
 
     #[test]

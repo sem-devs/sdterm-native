@@ -221,6 +221,7 @@ pub fn spawn(
     theme: &Theme,
     cwd: &Path,
     on_exit: impl Fn(&mut App) + 'static,
+    on_bell: impl Fn(&mut App) + 'static,
 ) -> Result<Session> {
     let config = terminal_config(settings, theme);
     let pair = native_pty_system().openpty(PtySize {
@@ -265,6 +266,7 @@ pub fn spawn(
     drop(pair.slave);
 
     let on_exit: Rc<dyn Fn(&mut App)> = Rc::new(on_exit);
+    let on_bell: Rc<dyn Fn(&mut App)> = Rc::new(on_bell);
     let option_as_meta = settings.option_as_meta;
     let copy_on_select = settings.copy_on_select;
     let view = cx.new(|cx| {
@@ -278,6 +280,10 @@ pub fn spawn(
                     pixel_width: 0,
                     pixel_height: 0,
                 });
+            })
+            .with_bell_callback(move |_window, cx| {
+                let on_bell = on_bell.clone();
+                cx.defer(move |cx| on_bell(cx));
             })
             .with_exit_callback(move |_window, cx| {
                 // Later, outside this view's own update, so closing the pane can drop the view.

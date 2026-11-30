@@ -45,6 +45,21 @@ pub enum Icon {
     TerminalWindow,
     SquaresFour,
     ArrowLeft,
+    Folder,
+    File,
+    Note,
+    GitBranch,
+    Globe,
+    Refresh,
+    ArrowUp,
+    ArrowRight,
+    Eye,
+    Copy,
+    Cube,
+    Check,
+    Pencil,
+    BookOpen,
+    Pause,
 }
 
 impl Icon {
@@ -65,6 +80,21 @@ impl Icon {
             Icon::TerminalWindow => "icons/terminal-window.svg",
             Icon::SquaresFour => "icons/squares-four.svg",
             Icon::ArrowLeft => "icons/arrow-left.svg",
+            Icon::Folder => "icons/folder.svg",
+            Icon::File => "icons/file.svg",
+            Icon::Note => "icons/note.svg",
+            Icon::GitBranch => "icons/git-branch.svg",
+            Icon::Globe => "icons/globe.svg",
+            Icon::Refresh => "icons/arrow-clockwise.svg",
+            Icon::ArrowUp => "icons/arrow-up.svg",
+            Icon::ArrowRight => "icons/arrow-right.svg",
+            Icon::Eye => "icons/eye.svg",
+            Icon::Copy => "icons/copy.svg",
+            Icon::Cube => "icons/cube.svg",
+            Icon::Check => "icons/check.svg",
+            Icon::Pencil => "icons/pencil.svg",
+            Icon::BookOpen => "icons/book-open.svg",
+            Icon::Pause => "icons/pause.svg",
         }
     }
 }
@@ -278,6 +308,13 @@ pub struct PaneDrag {
     pub color: Hsla,
 }
 
+/// A file or folder of the files pane being dragged: dropped on a terminal, it types its path.
+#[derive(Clone)]
+pub struct PathDrag {
+    pub path: std::path::PathBuf,
+    pub label: String,
+}
+
 /// A line between two neighbours of a layout being dragged.
 #[derive(Clone)]
 pub struct DividerDrag {
@@ -355,6 +392,21 @@ mod tests {
             Icon::TerminalWindow,
             Icon::SquaresFour,
             Icon::ArrowLeft,
+            Icon::Folder,
+            Icon::File,
+            Icon::Note,
+            Icon::GitBranch,
+            Icon::Globe,
+            Icon::Refresh,
+            Icon::ArrowUp,
+            Icon::ArrowRight,
+            Icon::Eye,
+            Icon::Copy,
+            Icon::Cube,
+            Icon::Check,
+            Icon::Pencil,
+            Icon::BookOpen,
+            Icon::Pause,
         ];
         for icon in all {
             let bytes = Assets.load(icon.path()).unwrap().unwrap_or_else(|| panic!("{} is missing", icon.path()));

@@ -76,6 +76,7 @@ pub fn sidebar(snap: &Snapshot, theme: &Theme, state: &Entity<AppState>) -> AnyE
     let new_ws = state.clone();
     let hide = state.clone();
     let settings = state.clone();
+    let office = state.clone();
     div()
         .w(px(240.))
         .h_full()
@@ -147,6 +148,13 @@ pub fn sidebar(snap: &Snapshot, theme: &Theme, state: &Entity<AppState>) -> AnyE
                                 .child(format!("v{VERSION}")),
                         ),
                 )
+                .child(icon_button("open-office", Icon::Cube, format!("Office ({})", if MAC { "\u{2318}\u{21e7}O" } else { "Ctrl+Shift+O" }), theme, move |cx| {
+                    office.update(cx, |s, cx| {
+                        let window = s.window_id.clone();
+                        let next = if s.view_of(&window) == View::Office { View::Terminals } else { View::Office };
+                        s.set_view(next, cx)
+                    })
+                }))
                 .child(icon_button("open-settings", Icon::Gear, format!("Settings ({})", if MAC { "\u{2318}," } else { "Ctrl+Shift+," }), theme, move |cx| {
                     settings.update(cx, |s, cx| {
                         let window = s.window_id.clone();

@@ -58,6 +58,66 @@ fn lenient_color<'de, D: Deserializer<'de>>(d: D) -> Result<Option<PaneColor>, D
     }))
 }
 
+/// What a pane is: a terminal, or one of the tools that sit beside the terminals. Anything unknown
+/// (a file from a newer version) is read as a terminal.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum PaneKind {
+    /// The folder tree of the workspace.
+    Files,
+    /// Markdown notes.
+    Notes,
+    /// The state, changes and history of a repository.
+    Git,
+    /// A web page.
+    Web,
+    #[default]
+    #[serde(other)]
+    Terminal,
+}
+
+/// The kinds a new pane can be, in the order the menu lists them.
+pub const PANE_KINDS: [PaneKind; 5] =
+    [PaneKind::Terminal, PaneKind::Files, PaneKind::Notes, PaneKind::Git, PaneKind::Web];
+
+impl PaneKind {
+    pub fn label(self) -> &'static str {
+        match self {
+            PaneKind::Terminal => "Terminal",
+            PaneKind::Files => "Files",
+            PaneKind::Notes => "Notes",
+            PaneKind::Git => "Git",
+            PaneKind::Web => "Web",
+        }
+    }
+
+    pub fn is_terminal(&self) -> bool {
+        *self == PaneKind::Terminal
+    }
+
+    /// Whether `target` is a folder (files, git) rather than an address.
+    pub fn targets_folder(self) -> bool {
+        matches!(self, PaneKind::Files | PaneKind::Git)
+    }
+
+    /// What a pane of this kind is called when nobody named it: the kind, and what it points at.
+    pub fn default_title(self, target: &str) -> String {
+        let last = |t: &str| t.trim_end_matches(['/', '\\']).rsplit(['/', '\\']).next().unwrap_or("").to_string();
+        let detail = match self {
+            PaneKind::Files | PaneKind::Git => last(target),
+            PaneKind::Web => host_of(target),
+            _ => String::new(),
+        };
+        if detail.is_empty() { self.label().to_string() } else { format!("{} \u{b7} {detail}", self.label()) }
+    }
+}
+
+/// The host of an address, for a short title: "localhost:3000" from "http://localhost:3000/a/b".
+pub fn host_of(url: &str) -> String {
+    let rest = url.split_once("://").map_or(url, |(_, r)| r);
+    rest.split(['/', '?', '#']).next().unwrap_or("").trim_start_matches("www.").to_string()
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Pane {
@@ -68,12 +128,25 @@ pub struct Pane {
     pub note: String,
     #[serde(default, deserialize_with = "lenient_color")]
     pub color: Option<PaneColor>,
+    /// Absent in the Electron app's file, and for terminals: those are always terminals.
+    #[serde(default, skip_serializing_if = "PaneKind::is_terminal")]
+    pub kind: PaneKind,
+    /// What a tool pane points at: a folder (files, git) or an address (web).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub target: String,
+    /// The text of a notes pane.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub body: String,
 }
 
 impl Pane {
     /// A terminal with no name, note or color (to ask what it would be called).
     pub fn blank() -> Self {
-        Self { id: String::new(), name: String::new(), note: String::new(), color: None }
+        Self::terminal(String::new(), String::new(), String::new(), None)
+    }
+
+    pub fn terminal(id: String, name: String, note: String, color: Option<PaneColor>) -> Self {
+        Self { id, name, note, color, kind: PaneKind::Terminal, target: String::new(), body: String::new() }
     }
 }
 
@@ -188,6 +261,13 @@ pub struct RecentPane {
     pub workspace: String,
     /// Seconds since 1970.
     pub closed_at: u64,
+    /// What kind of pane it was, what it pointed at and, for notes, what was written in it.
+    #[serde(skip_serializing_if = "PaneKind::is_terminal")]
+    pub kind: PaneKind,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub target: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub body: String,
 }
 
 impl Default for RecentPane {
@@ -201,6 +281,9 @@ impl Default for RecentPane {
             cwd: String::new(),
             workspace: String::new(),
             closed_at: 0,
+            kind: PaneKind::Terminal,
+            target: String::new(),
+            body: String::new(),
         }
     }
 }
@@ -212,6 +295,9 @@ impl RecentPane {
             if !candidate.is_empty() {
                 return candidate.to_string();
             }
+        }
+        if !self.kind.is_terminal() {
+            return self.kind.default_title(&self.target);
         }
         let folder = self.cwd.trim_end_matches(['/', '\\']).rsplit(['/', '\\']).next().unwrap_or("");
         if folder.is_empty() { "Terminal".to_string() } else { folder.to_string() }
@@ -479,6 +565,103 @@ pub struct StoreData {
     pub window_bounds: HashMap<String, WindowBounds>,
     /// Closed terminals, the most recent first.
     pub recent: Vec<RecentPane>,
+    pub office: OfficeStyle,
+}
+
+// ---- The office ---------------------------------------------------------------------------
+
+/// The look of the room.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum OfficeTheme {
+    Night,
+    Studio,
+    Garden,
+    #[default]
+    #[serde(other)]
+    Loft,
+}
+
+pub const OFFICE_THEMES: [OfficeTheme; 4] =
+    [OfficeTheme::Loft, OfficeTheme::Night, OfficeTheme::Studio, OfficeTheme::Garden];
+
+impl OfficeTheme {
+    pub fn label(self) -> &'static str {
+        match self {
+            OfficeTheme::Loft => "Loft",
+            OfficeTheme::Night => "Night",
+            OfficeTheme::Studio => "Studio",
+            OfficeTheme::Garden => "Garden",
+        }
+    }
+}
+
+/// What someone at a desk wears on their head.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Hat {
+    Cap,
+    Beanie,
+    Headphones,
+    Antenna,
+    Crown,
+    #[default]
+    #[serde(other)]
+    None,
+}
+
+impl Hat {
+    pub fn label(self) -> &'static str {
+        match self {
+            Hat::None => "None",
+            Hat::Cap => "Cap",
+            Hat::Beanie => "Beanie",
+            Hat::Headphones => "Headphones",
+            Hat::Antenna => "Antenna",
+            Hat::Crown => "Crown",
+        }
+    }
+}
+
+/// How a person at a desk looks: an index into each palette of `office`, and a hat.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Look {
+    pub shirt: u8,
+    pub hair: u8,
+    pub skin: u8,
+    pub hat: Hat,
+    /// Which cut: an index into `office::HAIR_STYLES`.
+    pub style: u8,
+    pub glasses: bool,
+}
+
+/// The office the user set up: the room, and what each terminal's person looks like.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct OfficeStyle {
+    pub theme: OfficeTheme,
+    pub plants: bool,
+    pub windows: bool,
+    /// Write the names over the desks.
+    pub names: bool,
+    /// The room turns slowly by itself.
+    pub spin: bool,
+    /// Nothing moves and nothing is redrawn until it is resumed.
+    pub paused: bool,
+    /// The extra areas of the floor: somewhere to rest, somewhere to play, a room to meet in.
+    pub lounge: bool,
+    pub games: bool,
+    pub meeting: bool,
+    /// What each terminal's person looks like, by terminal id. A terminal not here gets the look its
+    /// agent has by default.
+    pub looks: HashMap<String, Look>,
+}
+
+impl Default for OfficeStyle {
+    fn default() -> Self {
+        Self { theme: OfficeTheme::Loft, plants: true, windows: true, names: true, spin: false, paused: false, lounge: true, games: true, meeting: true, looks: HashMap::new() }
+    }
 }
 
 // ---- Helpers ------------------------------------------------------------------------------
@@ -634,6 +817,53 @@ mod tests {
         let plain = r#"{"workspaces": {"workspaces": [{"id": "w", "name": "x"}]}}"#;
         let data: StoreData = serde_json::from_str(plain).unwrap();
         assert!(!serde_json::to_string(&data).unwrap().contains("\"free\""));
+    }
+
+    #[test]
+    fn tool_panes_keep_what_they_point_at_and_terminals_write_nothing_extra() {
+        let json = r##"{"workspaces": {"workspaces": [{"id": "w", "name": "x", "panes": [
+            {"id": "a"},
+            {"id": "b", "kind": "web", "target": "http://localhost:3000"},
+            {"id": "c", "kind": "notes", "body": "# todo"},
+            {"id": "d", "kind": "hologram"}]}]}}"##;
+        let data: StoreData = serde_json::from_str(json).unwrap();
+        let panes = &data.workspaces.as_ref().unwrap().workspaces[0].panes;
+        assert_eq!(panes[0].kind, PaneKind::Terminal);
+        assert_eq!(panes[1].kind, PaneKind::Web);
+        assert_eq!(panes[1].target, "http://localhost:3000");
+        assert_eq!(panes[2].body, "# todo");
+        // A kind from a newer version is a terminal, not a failure to load.
+        assert_eq!(panes[3].kind, PaneKind::Terminal);
+        let again: StoreData = serde_json::from_str(&serde_json::to_string(&data).unwrap()).unwrap();
+        assert_eq!(data, again);
+        // The Electron app's file is not given fields it does not know for a plain terminal.
+        let plain = serde_json::to_string(&Pane::terminal("p".into(), "n".into(), String::new(), None)).unwrap();
+        assert!(!plain.contains("kind") && !plain.contains("target") && !plain.contains("body"));
+    }
+
+    #[test]
+    fn a_tool_pane_is_called_after_what_it_shows() {
+        assert_eq!(PaneKind::Files.default_title("/Users/me/api/"), "Files \u{b7} api");
+        assert_eq!(PaneKind::Git.default_title(""), "Git");
+        assert_eq!(PaneKind::Notes.default_title("ignored"), "Notes");
+        assert_eq!(PaneKind::Web.default_title("https://www.example.com/a?b=1"), "Web \u{b7} example.com");
+        assert_eq!(host_of("localhost:3000/x"), "localhost:3000");
+    }
+
+    #[test]
+    fn the_office_comes_back_as_it_was_left_and_old_files_get_the_default() {
+        let json = r#"{"office": {"theme": "night", "plants": false, "looks": {"p1": {"shirt": 3, "hat": "crown"}}}}"#;
+        let data: StoreData = serde_json::from_str(json).unwrap();
+        assert_eq!(data.office.theme, OfficeTheme::Night);
+        assert!(!data.office.plants && data.office.windows && data.office.names);
+        assert_eq!(data.office.looks["p1"], Look { shirt: 3, hat: Hat::Crown, ..Look::default() });
+        let again: StoreData = serde_json::from_str(&serde_json::to_string(&data).unwrap()).unwrap();
+        assert_eq!(data, again);
+        // A theme or hat from a newer version is the default one, not a file that will not load.
+        let odd: StoreData = serde_json::from_str(r#"{"office": {"theme": "moon", "looks": {"p": {"hat": "wizard"}}}}"#).unwrap();
+        assert_eq!(odd.office.theme, OfficeTheme::Loft);
+        assert_eq!(odd.office.looks["p"].hat, Hat::None);
+        assert_eq!(serde_json::from_str::<StoreData>(ELECTRON_FILE).unwrap().office, OfficeStyle::default());
     }
 
     #[test]

@@ -14,7 +14,11 @@ pub const NATIVE_FILE: &str = "sdterm-native.json";
 pub const ELECTRON_FILE: &str = "sdterm.json";
 
 /// Where the app keeps its data: the same folder the Electron app uses on each platform.
+/// `SDTERM_DATA_DIR` points it somewhere else, to try the app without touching real workspaces.
 pub fn data_dir() -> PathBuf {
+    if let Some(dir) = std::env::var_os("SDTERM_DATA_DIR").filter(|d| !d.is_empty()) {
+        return PathBuf::from(dir);
+    }
     dirs::config_dir()
         .unwrap_or_else(|| PathBuf::from("."))
         .join("sdterm")

@@ -114,6 +114,8 @@ pub struct TextInput {
     multiline: bool,
     /// Lines of height the field keeps even when it holds less text.
     rows: usize,
+    /// Fills the height it is given (a notes pane) instead of only holding its rows.
+    fill: bool,
     _blur: Subscription,
 }
 
@@ -148,6 +150,7 @@ impl TextInput {
             placeholder: placeholder.to_string().into(),
             multiline,
             rows: 1,
+            fill: false,
             _blur: blur,
         }
     }
@@ -156,6 +159,22 @@ impl TextInput {
     pub fn with_rows(mut self, rows: usize) -> Self {
         self.rows = rows.max(1);
         self
+    }
+
+    pub fn with_fill(mut self) -> Self {
+        self.fill = true;
+        self
+    }
+
+    /// Replaces the text from outside (the address changed somewhere else). Says nothing about it.
+    pub fn set_text(&mut self, text: &str, cx: &mut Context<Self>) {
+        if self.text != text {
+            self.text = text.to_string();
+            self.cursor = self.text.len();
+            self.anchor = None;
+            self.marked = None;
+            cx.notify();
+        }
     }
 
     pub fn focus(&self, window: &mut Window) {
@@ -347,6 +366,7 @@ impl Render for TextInput {
             .px_2()
             .py_1()
             .min_h(px(18. * self.rows as f32 + 10.))
+            .when(self.fill, |d| d.min_h_full())
             .rounded_md()
             .border_1()
             .border_color(if focused { theme.primary } else { theme.input })

@@ -6,7 +6,7 @@ use anyhow::Result;
 use gpui::{App, AssetSource, SharedString};
 
 /// The icons (Phosphor, MIT: see resources/icons/LICENSE-phosphor.txt), by the path the views use.
-const ICONS: [(&str, &[u8]); 15] = [
+const ICONS: [(&str, &[u8]); 30] = [
     ("icons/sidebar.svg", include_bytes!("../resources/icons/sidebar.svg")),
     ("icons/plus.svg", include_bytes!("../resources/icons/plus.svg")),
     ("icons/minus.svg", include_bytes!("../resources/icons/minus.svg")),
@@ -22,6 +22,21 @@ const ICONS: [(&str, &[u8]); 15] = [
     ("icons/terminal-window.svg", include_bytes!("../resources/icons/terminal-window.svg")),
     ("icons/squares-four.svg", include_bytes!("../resources/icons/squares-four.svg")),
     ("icons/arrow-left.svg", include_bytes!("../resources/icons/arrow-left.svg")),
+    ("icons/folder.svg", include_bytes!("../resources/icons/folder.svg")),
+    ("icons/file.svg", include_bytes!("../resources/icons/file.svg")),
+    ("icons/note.svg", include_bytes!("../resources/icons/note.svg")),
+    ("icons/git-branch.svg", include_bytes!("../resources/icons/git-branch.svg")),
+    ("icons/globe.svg", include_bytes!("../resources/icons/globe.svg")),
+    ("icons/arrow-clockwise.svg", include_bytes!("../resources/icons/arrow-clockwise.svg")),
+    ("icons/arrow-up.svg", include_bytes!("../resources/icons/arrow-up.svg")),
+    ("icons/arrow-right.svg", include_bytes!("../resources/icons/arrow-right.svg")),
+    ("icons/eye.svg", include_bytes!("../resources/icons/eye.svg")),
+    ("icons/copy.svg", include_bytes!("../resources/icons/copy.svg")),
+    ("icons/cube.svg", include_bytes!("../resources/icons/cube.svg")),
+    ("icons/check.svg", include_bytes!("../resources/icons/check.svg")),
+    ("icons/pencil.svg", include_bytes!("../resources/icons/pencil.svg")),
+    ("icons/book-open.svg", include_bytes!("../resources/icons/book-open.svg")),
+    ("icons/pause.svg", include_bytes!("../resources/icons/pause.svg")),
 ];
 
 pub struct Assets;

@@ -1,6 +1,6 @@
 [package]
 name = "sdterm-native"
-version = "0.2.4"
+version = "0.3.0"
 edition = "2024"
 
 [dependencies]
@@ -18,6 +18,11 @@ sha2 = "0.11.1"
 sysinfo = "0.40.3"
 unicode-segmentation = "1.13.3"
 ureq = "3.5.1"
+
+# The web pane is the system's own web view (WKWebView, WebView2). GPUI cannot host one on Linux, where
+# the pane offers to open the page in the browser instead.
+[target.'cfg(any(target_os = "macos", windows))'.dependencies]
+wry = "0.58"
 
 [target.'cfg(windows)'.build-dependencies]
 winresource = "0.1"

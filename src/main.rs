@@ -3,11 +3,16 @@
 
 mod activity;
 mod assets;
+mod filetree;
+mod gitinfo;
 mod layout;
+mod markdown;
 mod metrics;
 mod model;
 mod monitors;
+mod office;
 mod resources;
+mod richtext;
 mod session;
 mod state;
 mod store;
@@ -22,8 +27,8 @@ use crate::state::AppState;
 use crate::theme::Theme;
 use crate::metrics::WidgetKind;
 use crate::ui::{
-    CloseTerminal, NewTerminal, NewWindow, NewWorkspace, OpenSettings, PopOutCpu, PopOutCpuRam, PopOutDisk,
-    PopOutNet, PopOutProcesses, PopOutRam, PopOutSummary, Quit, ToggleSidebar,
+    CloseTerminal, NewTerminal, NewWindow, NewWorkspace, OpenOffice, OpenSettings, PopOutCpu, PopOutCpuRam, PopOutDisk,
+    PopOutNet, PopOutOffice, PopOutProcesses, PopOutRam, PopOutSummary, Quit, ToggleSidebar,
 };
 
 fn main() {
@@ -47,8 +52,21 @@ fn main() {
             KeyBinding::new(if cfg!(target_os = "macos") { "cmd-shift-n" } else { "ctrl-alt-n" }, NewWindow, None),
             KeyBinding::new(&m("b"), ToggleSidebar, None),
             KeyBinding::new(&m(","), OpenSettings, None),
+            KeyBinding::new(if cfg!(target_os = "macos") { "cmd-shift-o" } else { "ctrl-alt-o" }, OpenOffice, None),
             KeyBinding::new(&m("q"), Quit, None),
         ]);
+        // Inside a note, the formatting keys. Cmd+B hides the sidebar everywhere else, and a binding
+        // for a narrower context wins over one for none.
+        {
+            use crate::ui::tools::notes::{Bold, InlineCode, Italic, Strike};
+            let cmd = if cfg!(target_os = "macos") { "cmd" } else { "ctrl" };
+            cx.bind_keys([
+                KeyBinding::new(&format!("{cmd}-b"), Bold, Some("NotesEditor")),
+                KeyBinding::new(&format!("{cmd}-i"), Italic, Some("NotesEditor")),
+                KeyBinding::new(&format!("{cmd}-e"), InlineCode, Some("NotesEditor")),
+                KeyBinding::new(&format!("{cmd}-shift-x"), Strike, Some("NotesEditor")),
+            ]);
+        }
         let quit_state = state.clone();
         cx.on_action(move |_: &Quit, cx| {
             quit_state.update(cx, |s, _| s.quitting = true);
@@ -64,6 +82,8 @@ fn main() {
             });
             crate::ui::open_app_window(cx, &window_state, id);
         });
+        let office_state = state.clone();
+        cx.on_action(move |_: &PopOutOffice, cx| crate::ui::office::open_window(cx, &office_state));
         macro_rules! pop_out {
             ($($action:ident => $kind:expr),* $(,)?) => {$(
                 let st = state.clone();
@@ -114,7 +134,11 @@ fn main() {
             },
             Menu {
                 name: "View".into(),
-                items: vec![MenuItem::action("Toggle Sidebar", ToggleSidebar)],
+                items: vec![
+                    MenuItem::action("Toggle Sidebar", ToggleSidebar),
+                    MenuItem::action("Office", OpenOffice),
+                    MenuItem::action("Office in Its Own Window", PopOutOffice),
+                ],
             },
         ]);
 

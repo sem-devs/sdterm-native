@@ -25,6 +25,21 @@ the program is a few megabytes instead of a few hundred.
   and the program that runs there. Your own name always wins.
 - **Closed a terminal by mistake?** The Recent list in the sidebar opens it again with its name,
   note, color and folder.
+- **More than terminals.** The arrow next to **+** opens a **Files** pane (the project's folders; drag
+  a file onto a terminal to type its path), **Notes**, **Git** (changes, history and the diff of
+  whatever you click) or **Web** (a page, like the app you are building on localhost). They are
+  windows like the rest: name them, colour them, move them between workspaces.
+- **Notes like a word processor.** You write on a page, not in a file: headings, bold, italic, lists,
+  to-do boxes you can tick, quotes and code, set from a toolbar or with Cmd+B, Cmd+I and the usual
+  keys. Typing `- `, `1. `, `# ` or `> ` at the start of a line begins a list, a heading or a quote.
+  It is kept as Markdown underneath, so nothing is locked in.
+- **An office.** The cube in the sidebar (or Cmd+Shift+O) opens a 3D room with a desk for every
+  terminal, a lounge, a games area and a meeting room. Where Claude Code, Codex, Gemini or another
+  agent runs, somebody sits and types while it works, and waves when it rings the bell. Turn the room
+  with the mouse, slide it with the right button, change its look, dress each person, and
+  double-click to jump to their terminal. It can be paused, left with Esc or the Back button, and
+  opened in a window of its own. It costs nothing while nobody is working, while it is paused or while
+  its window is not the one in use.
 - **Live monitors.** CPU, RAM, disk and network, plus a list of the busiest processes. Pop any of
   them out as a small window.
 - **A normal terminal.** It runs your own shell with your own settings. Keys behave like
@@ -81,7 +96,7 @@ being a real app: dictation does not start for a bare program. Developer notes a
 ## Where things are
 
 ```
-src/            the app: state, layouts, the terminal sessions, the views
+src/            the app: state, layouts, the terminal sessions, the views, the 3D office
 crates/         gpui-terminal, the terminal view we build on, taken in and extended
 resources/      the logo, the font, the zsh files, the macOS bundle files
 scripts/        bundling and release scripts

@@ -7,16 +7,18 @@ pub(crate) mod charts;
 mod controls;
 mod panes;
 mod parts;
+pub(crate) mod office;
 mod settings;
 mod sidebar;
 mod summary;
+pub(crate) mod tools;
 
 use std::collections::{HashMap, HashSet};
 use std::time::Duration;
 
 use gpui::prelude::*;
 use gpui::{
-    App, Context, Entity, FocusHandle, Render, Subscription, Window, actions, div, px,
+    AnyView, App, Context, Entity, FocusHandle, Render, Subscription, Window, actions, div, px,
 };
 use gpui_terminal::TerminalView;
 
@@ -36,6 +38,8 @@ actions!(
         NewWorkspace,
         ToggleSidebar,
         OpenSettings,
+        OpenOffice,
+        PopOutOffice,
         Quit,
         PopOutSummary,
         PopOutCpu,
@@ -133,6 +137,10 @@ pub(crate) struct Snapshot {
     pub workspaces: Vec<Workspace>,
     pub active: Option<Workspace>,
     pub views: HashMap<String, Entity<TerminalView>>,
+    /// The views of the panes that are not terminals, by pane id.
+    pub tools: HashMap<String, AnyView>,
+    /// The office, once it has been opened in this window.
+    pub office: Option<AnyView>,
     pub focused: HashSet<String>,
     pub menu: Option<Menu>,
     pub settings: Settings,
@@ -163,6 +171,8 @@ impl Snapshot {
         editor: Option<(Edit, Entity<TextInput>)>,
         pane_editor: Option<PaneFields>,
         setting_inputs: HashMap<&'static str, Entity<TextInput>>,
+        tools: HashMap<String, AnyView>,
+        office: Option<AnyView>,
         window: &Window,
         cx: &App,
     ) -> Self {
@@ -192,7 +202,7 @@ impl Snapshot {
             show_parked: state.show_parked,
             show_recent: state.show_recent,
             recent: state.data.recent.clone(),
-            auto_titles: state.auto_titles.clone(),
+            auto_titles: state.auto_titles.iter().chain(state.page_titles.iter()).map(|(k, v)| (k.clone(), v.clone())).collect(),
             movable: movable_workspaces(state),
             workspaces: state.mine_of(window_id).into_iter().cloned().collect(),
             active: state.active_of(window_id).cloned(),
@@ -200,6 +210,8 @@ impl Snapshot {
             update: state.update.clone(),
             shows_update: state.open_windows.first().map_or(true, |w| w == window_id),
             views,
+            tools,
+            office,
             focused,
             menu: if state.menu_owner == window_id { state.menu.clone() } else { None },
             settings: state.data.settings.clone(),
@@ -255,6 +267,14 @@ pub struct Root {
     editor: Option<(Edit, Entity<TextInput>, Subscription)>,
     pane_editor: Option<(PaneFields, [Subscription; 2])>,
     setting_inputs: HashMap<&'static str, (Entity<TextInput>, Subscription)>,
+    /// The views of the files, notes and git panes shown in this window, by pane id. They belong to
+    /// the window, so a pane moved to another window gets a new one there.
+    tools: HashMap<String, tools::Tool>,
+    /// The 3D office of this window: made the first time it is opened, and kept so the camera stays
+    /// where it was left.
+    office: Option<Entity<office::OfficeView>>,
+    /// Where the camera was when the office was left, for the next time it is opened.
+    office_camera: Option<crate::office::Camera>,
     /// The window title last set, so it is only set again when it changes.
     last_title: String,
     _observe: Subscription,
@@ -297,6 +317,9 @@ impl Root {
             editor: None,
             pane_editor: None,
             setting_inputs: HashMap::new(),
+            tools: HashMap::new(),
+            office: None,
+            office_camera: None,
             last_title: String::new(),
             _observe,
             _feed,
@@ -361,6 +384,47 @@ impl Root {
         if let Some(id) = pending {
             if let Some((_, handle)) = handles.iter().find(|(h, _)| *h == id) {
                 handle.focus(window);
+            }
+        }
+    }
+
+    /// Makes the view of every files, notes and git pane of this window, and drops the ones whose pane
+    /// is gone or now points somewhere else (a different kind).
+    fn sync_tools(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let wanted: Vec<Pane> = {
+            let state = self.state.read(cx);
+            state
+                .mine_of(&self.window_id)
+                .into_iter()
+                .flat_map(|w| w.panes.iter())
+                .filter(|p| !p.kind.is_terminal())
+                .cloned()
+                .collect()
+        };
+        self.tools.retain(|id, tool| wanted.iter().any(|p| p.id == *id && p.kind == tool.kind));
+        for pane in wanted {
+            if self.tools.contains_key(&pane.id) {
+                continue;
+            }
+            if let Some(tool) = tools::create(&pane, &self.state, window, cx) {
+                self.tools.insert(pane.id.clone(), tool);
+            }
+        }
+    }
+
+    /// A web page is a native view above the window's own drawing, so it shows only where it can: in the
+    /// workspace on screen, with nothing open over it. Everything else hides it.
+    fn place_pages(&self, snap: &Snapshot) {
+        let covered = snap.menu.is_some() || snap.editor.is_some() || snap.pane_editor.is_some();
+        let on_screen: HashSet<&str> = match &snap.active {
+            Some(ws) if snap.view == View::Terminals && !ws.parked && !covered => {
+                ws.panes.iter().map(|p| p.id.as_str()).collect()
+            }
+            _ => HashSet::new(),
+        };
+        for (id, tool) in &self.tools {
+            if let Some(web) = &tool.web {
+                web.allow(on_screen.contains(id.as_str()));
             }
         }
     }
@@ -534,12 +598,26 @@ impl Render for Root {
         self.sync_editor(window, cx);
         self.sync_pane_editor(window, cx);
         self.sync_setting_inputs(window, cx);
+        self.sync_tools(window, cx);
         let theme = cx.global::<Theme>().clone();
         let editor = self.editor.as_ref().map(|(e, i, _)| (e.clone(), i.clone()));
         let pane_editor = self.pane_editor.as_ref().map(|(f, _)| f.clone());
         let inputs = self.setting_inputs.iter().map(|(k, (i, _))| (*k, i.clone())).collect();
-        let snap = Snapshot::take(self.state.read(cx), &self.window_id, editor, pane_editor, inputs, window, cx);
+        let tools = self.tools.iter().map(|(id, tool)| (id.clone(), tool.view.clone())).collect();
+        // The office exists only while it is on screen: leaving it frees everything it was using.
+        let showing = self.state.read(cx).view_of(&self.window_id) == View::Office;
+        if showing && self.office.is_none() {
+            let (state, id, camera) = (self.state.clone(), self.window_id.clone(), self.office_camera);
+            self.office = Some(cx.new(|cx| office::OfficeView::new(state, office::Scope::Window(id), false, camera, window, cx)));
+        } else if !showing {
+            if let Some(office) = self.office.take() {
+                self.office_camera = Some(office.read(cx).camera());
+            }
+        }
+        let office = self.office.as_ref().map(|o| o.clone().into());
+        let snap = Snapshot::take(self.state.read(cx), &self.window_id, editor, pane_editor, inputs, tools, office, window, cx);
         let state = self.state.clone();
+        self.place_pages(&snap);
 
         let mut root = div()
             .relative()
@@ -569,6 +647,18 @@ impl Render for Root {
                     let next = if s.view_of(&window) == View::Settings { View::Terminals } else { View::Settings };
                     s.set_view(next, cx)
                 })
+            }))
+            .on_action(cx.listener(|this, _: &OpenOffice, _, cx| {
+                this.mark_current(cx);
+                this.state.update(cx, |s, cx| {
+                    let window = s.window_id.clone();
+                    let next = if s.view_of(&window) == View::Office { View::Terminals } else { View::Office };
+                    s.set_view(next, cx)
+                })
+            }))
+            .on_action(cx.listener(|this, _: &PopOutOffice, _, cx| {
+                this.mark_current(cx);
+                office::open_window(cx, &this.state);
             }))
             .on_action(cx.listener(|this, _: &CloseTerminal, _, cx| {
                 this.mark_current(cx);
@@ -606,6 +696,8 @@ pub fn open_app_window(cx: &mut App, state: &Entity<AppState>, window_id: String
         ..Default::default()
     };
     let (root_state, id) = (state.clone(), window_id.clone());
+    let registry = state.clone();
+    let registered_id = window_id.clone();
     let opened = cx.open_window(options, move |window, cx| {
         let closing_state = root_state.clone();
         let closing_id = id.clone();
@@ -619,7 +711,12 @@ pub fn open_app_window(cx: &mut App, state: &Entity<AppState>, window_id: String
         });
         cx.new(|cx| Root::new(root_state, id, window, cx))
     });
-    if opened.is_err() {
-        eprintln!("could not open the window {window_id}");
+    match opened {
+        Ok(handle) => {
+            registry.update(cx, |s, _| {
+                s.window_handles.insert(registered_id, handle.into());
+            });
+        }
+        Err(_) => eprintln!("could not open the window {window_id}"),
     }
 }

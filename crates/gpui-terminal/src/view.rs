@@ -513,6 +513,8 @@ pub struct TerminalView {
 
     /// The title the program set (OSC 0 or 2).
     title: String,
+    /// When the program last wrote to the terminal, to tell a busy one from a quiet one.
+    last_output: std::time::Instant,
 
     /// Async task that reads bytes and notifies the view (push-based)
     #[allow(dead_code)]
@@ -693,6 +695,7 @@ impl TerminalView {
                         // Process bytes and notify the view
                         let result = this.update(cx, |view: &mut Self, cx: &mut Context<Self>| {
                             view.state.process_bytes(&bytes);
+                            view.last_output = std::time::Instant::now();
                             if view.search.open {
                                 view.search.dirty = true;
                             }
@@ -749,6 +752,7 @@ impl TerminalView {
             resize_callback: None,
             key_handler: None,
             bell_callback: None,
+            last_output: std::time::Instant::now(),
             title_callback: None,
             clipboard_store_callback: None,
             exit_callback: None,
@@ -1443,6 +1447,11 @@ impl TerminalView {
     }
 
     /// The title the program set (OSC 0 or 2); empty when it never did or reset it.
+    /// How long the program has been quiet.
+    pub fn quiet_for(&self) -> std::time::Duration {
+        self.last_output.elapsed()
+    }
+
     pub fn title(&self) -> &str {
         &self.title
     }
@@ -1547,7 +1556,8 @@ impl TerminalView {
     }
 
     /// Files dropped on the terminal type their paths, quoted for the shell.
-    fn drop_paths(&mut self, paths: &[std::path::PathBuf], window: &mut Window, cx: &mut Context<Self>) {
+    /// Types the paths at the cursor, quoted for the shell, as if they were dropped on the window.
+    pub fn drop_paths(&mut self, paths: &[std::path::PathBuf], window: &mut Window, cx: &mut Context<Self>) {
         if paths.is_empty() {
             return;
         }

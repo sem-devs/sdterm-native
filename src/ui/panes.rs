@@ -5,18 +5,17 @@ use gpui::{
     AnyElement, App, CursorStyle, Entity, FontWeight, MouseButton, SharedString,
     WindowControlArea, div, px, relative, transparent_black,
 };
-use gpui_terminal::TerminalView;
 
 use std::cell::Cell;
 use std::rc::Rc;
 
 use super::parts::{
-    DividerDrag, DragGhost, FreeDrag, Icon, NoGhost, PaneDrag, color_chip, icon, icon_button, icon_hover, menu_item,
+    DividerDrag, DragGhost, FreeDrag, Icon, NoGhost, PaneDrag, PathDrag, color_chip, icon, icon_button, icon_hover, menu_item,
     menu_panel, menu_separator, menu_title, mini_icon_button, mix, overlay, text_button, tip,
 };
 use super::{MAC, Snapshot, shortcut};
 use crate::layout::{self, Axis, Edges, Node, Sizes};
-use crate::model::{FreeRect, LAYOUTS, LayoutId, PANE_COLORS, Pane, PaneColor, Workspace};
+use crate::model::{FreeRect, LAYOUTS, LayoutId, PANE_COLORS, PANE_KINDS, Pane, PaneColor, PaneKind, Workspace};
 use crate::state::{AppState, Edit, Menu, View, pane_label};
 use crate::text_input::TextInput;
 use crate::updater::UpdateStatus;
@@ -25,6 +24,7 @@ use crate::theme::Theme;
 pub fn main_area(snap: Snapshot, theme: &Theme, state: &Entity<AppState>) -> AnyElement {
     let title = match (&snap.view, &snap.active) {
         (View::Settings, _) => "Settings".to_string(),
+        (View::Office, _) => "Office".to_string(),
         (_, Some(ws)) => ws.name.clone(),
         _ => String::new(),
     };
@@ -33,6 +33,7 @@ pub fn main_area(snap: Snapshot, theme: &Theme, state: &Entity<AppState>) -> Any
 
     let new_pane = state.clone();
     let show_sidebar = state.clone();
+    let leave_office = state.clone();
 
     let bar = div()
         .window_control_area(WindowControlArea::Drag)
@@ -61,6 +62,14 @@ pub fn main_area(snap: Snapshot, theme: &Theme, state: &Entity<AppState>) -> Any
                     d.child(div().text_size(px(12.)).text_color(theme.muted_foreground).child("Parked"))
                 }),
         )
+        .when(snap.view == View::Office, |d| {
+            d.child(text_button("leave-office", "\u{2190} Back to terminals", theme, true, move |cx| {
+                leave_office.update(cx, |s, cx| {
+                    let window = s.window_id.clone();
+                    s.set_view_of(&window, View::Terminals, cx)
+                })
+            }))
+        })
         .when(show_tools, |d| {
             let active = snap.active.clone().unwrap();
             d.child(
@@ -72,12 +81,18 @@ pub fn main_area(snap: Snapshot, theme: &Theme, state: &Entity<AppState>) -> Any
                     .child(layout_button(&active, &snap, theme, state))
                     .child(icon_button("new-terminal", Icon::Plus, format!("New terminal ({})", shortcut("T")), theme, move |cx| {
                         new_pane.update(cx, |s, cx| s.add_pane(cx))
-                    })),
+                    }))
+                    .child(new_pane_menu(&snap, theme, state)),
             )
         });
 
     let body: AnyElement = if snap.view == View::Settings {
         super::settings::settings_view(&snap, theme, state)
+    } else if snap.view == View::Office {
+        match &snap.office {
+            Some(office) => office.clone().into_any_element(),
+            None => div().into_any_element(),
+        }
     } else {
         match &snap.active {
             None => empty_state(
@@ -93,8 +108,8 @@ pub fn main_area(snap: Snapshot, theme: &Theme, state: &Entity<AppState>) -> Any
             Some(ws) if ws.parked => parked_view(ws, &snap, theme, state),
             Some(ws) if ws.panes.is_empty() => empty_state(
                 theme,
-                "No terminals in this workspace",
-                "Open a shell to get started. Each terminal keeps running while you switch workspaces.",
+                "Nothing open in this workspace",
+                "Open a shell to get started. Each terminal keeps running while you switch workspaces. The arrow next to + opens files, notes, git or a web page.",
                 "New terminal",
                 {
                     let s = state.clone();
@@ -250,6 +265,63 @@ fn tidy_button(active: &Workspace, theme: &Theme, state: &Entity<AppState>) -> O
             .on_click(move |_, _, cx| state.update(cx, |s, cx| s.tidy_free(&id, cx)))
             .into_any_element(),
     )
+}
+
+/// The little arrow next to "+": a terminal, or one of the tools that sit beside the terminals.
+fn new_pane_menu(snap: &Snapshot, theme: &Theme, state: &Entity<AppState>) -> AnyElement {
+    let toggle = state.clone();
+    let button = icon_button("new-pane-menu", Icon::CaretDown, "Open files, notes, git or a web page", theme, move |cx| {
+        toggle.update(cx, |s, cx| s.toggle_menu(Menu::NewPane, cx))
+    });
+    let mut holder = div().relative().child(button);
+    if snap.menu == Some(Menu::NewPane) {
+        let mut panel = menu_panel(theme).top(px(32.)).right_0().w(px(220.)).child(menu_title(theme, "Open"));
+        for (i, kind) in PANE_KINDS.iter().enumerate() {
+            let kind: PaneKind = *kind;
+            let state = state.clone();
+            let (glyph, detail) = kind_glyph(kind);
+            let (muted, fg, hover_bg) = (theme.muted_foreground, theme.foreground, theme.accent);
+            panel = panel.child(
+                div()
+                    .id(("new-pane", i))
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .h(px(34.))
+                    .px_2()
+                    .rounded_md()
+                    .cursor_pointer()
+                    .hover(move |s| s.bg(hover_bg))
+                    .child(icon(glyph, 16., fg))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .child(div().text_size(px(13.)).child(kind.label()))
+                            .child(div().text_size(px(11.)).text_color(muted).child(detail)),
+                    )
+                    .on_click(move |_, _, cx| {
+                        state.update(cx, |s, cx| {
+                            s.close_menu(cx);
+                            s.add_pane_of(kind, cx)
+                        })
+                    }),
+            );
+        }
+        holder = holder.child(overlay(panel));
+    }
+    holder.into_any_element()
+}
+
+/// The icon of each kind of pane and a line about it.
+pub(super) fn kind_glyph(kind: PaneKind) -> (Icon, &'static str) {
+    match kind {
+        PaneKind::Terminal => (Icon::TerminalWindow, "A shell"),
+        PaneKind::Files => (Icon::Folder, "The project's folders"),
+        PaneKind::Notes => (Icon::Note, "Markdown, with to-dos"),
+        PaneKind::Git => (Icon::GitBranch, "Changes and history"),
+        PaneKind::Web => (Icon::Globe, "A page, like localhost"),
+    }
 }
 
 fn layout_button(active: &Workspace, snap: &Snapshot, theme: &Theme, state: &Entity<AppState>) -> AnyElement {
@@ -540,7 +612,7 @@ fn details_editor(
 fn pane_frame(
     index: usize,
     pane: &Pane,
-    view: Entity<TerminalView>,
+    body: AnyElement,
     focused: bool,
     floating: Option<FreeRect>,
     snap: &Snapshot,
@@ -581,6 +653,7 @@ fn pane_frame(
             pane.note.clone()
         }))
         .child(color_chip(theme, pane.color))
+        .when(!pane.kind.is_terminal(), |d| d.child(icon(kind_glyph(pane.kind).0, 14., muted)))
         .child(
             div()
                 .flex_none()
@@ -603,18 +676,20 @@ fn pane_frame(
     // Open the terminal's folder in Finder or Explorer.
     let reveal_state = state.clone();
     let reveal_id = pane.id.clone();
-    let reveal = mini_icon_button(
-        ("pane-folder", index),
-        Icon::FolderOpen,
-        format!("Show folder in {folder_name}"),
-        theme,
-        move |cx| {
-            let folder = reveal_state.read(cx).pane_folder(&reveal_id);
-            if let Some(folder) = folder {
-                cx.reveal_path(&folder);
-            }
-        },
-    );
+    let reveal = (!matches!(pane.kind, PaneKind::Notes | PaneKind::Web)).then(|| {
+        mini_icon_button(
+            ("pane-folder", index),
+            Icon::FolderOpen,
+            format!("Show folder in {folder_name}"),
+            theme,
+            move |cx| {
+                let folder = reveal_state.read(cx).pane_folder(&reveal_id);
+                if let Some(folder) = folder {
+                    cx.reveal_path(&folder);
+                }
+            },
+        )
+    });
 
     let (menu_state, menu_id) = (state.clone(), pane.id.clone());
     let dots = mini_icon_button(("pane-menu", index), Icon::Dots, "More", theme, move |cx| {
@@ -625,7 +700,7 @@ fn pane_frame(
     let close = mini_icon_button(
         ("close-pane", index),
         Icon::X,
-        format!("Close terminal ({})", shortcut("W")),
+        format!("Close {} ({})", pane.kind.label().to_lowercase(), shortcut("W")),
         theme,
         move |cx| close_state.update(cx, |s, cx| s.close_pane(&close_id, cx)),
     );
@@ -665,7 +740,7 @@ fn pane_frame(
         }),
     }
     .child(title)
-        .child(div().flex().flex_none().items_center().child(reveal).child(dots).child(close));
+        .child(div().flex().flex_none().items_center().children(reveal).child(dots).child(close));
 
     let mut frame = div()
         .id(("pane", index))
@@ -688,8 +763,21 @@ fn pane_frame(
         })
         .child(div().h(px(2.)).flex_none().bg(accent.opacity(if focused { 1.0 } else { 0.4 })))
         .child(header)
-        .child(div().flex_1().min_h(px(0.)).overflow_hidden().child(view));
+        .child(div().flex_1().min_h(px(0.)).overflow_hidden().child(body));
 
+    // A file dragged from the files pane onto a terminal types its path there.
+    if pane.kind.is_terminal() {
+        let (path_state, path_id) = (state.clone(), pane.id.clone());
+        frame = frame
+            .drag_over::<PathDrag>(move |s, _, _, _| s.border_color(primary))
+            .on_drop(move |drag: &PathDrag, window, cx| {
+                let view = path_state.read(cx).sessions.get(&path_id).map(|s| s.view.clone());
+                if let Some(view) = view {
+                    let path = drag.path.clone();
+                    view.update(cx, |v, cx| v.drop_paths(&[path], window, cx));
+                }
+            });
+    }
     if let Some(fields) = fields {
         frame = frame.child(details_editor(pane, fields.name.clone(), fields.note.clone(), theme, state));
     }
@@ -735,7 +823,7 @@ fn pane_menu(pane: &Pane, snap: &Snapshot, theme: &Theme, state: &Entity<AppStat
         reveal_state.update(cx, |s, cx| s.close_menu(cx));
     }));
     let (close_state, close_id) = (state.clone(), pane.id.clone());
-    panel = panel.child(menu_item("pm-close", "Close terminal", theme, true, move |cx| {
+    panel = panel.child(menu_item("pm-close", format!("Close {}", pane.kind.label().to_lowercase()), theme, true, move |cx| {
         close_state.update(cx, |s, cx| {
             s.close_menu(cx);
             s.close_pane(&close_id, cx)
@@ -928,6 +1016,25 @@ fn grips(index: usize, ws_id: &str, pane: &str, rect: FreeRect) -> Vec<AnyElemen
 }
 
 /// The free layout: every terminal a window at its own place, the one you are in on top.
+/// What fills a pane: the terminal's view, or the view of the tool. None while the shell has not
+/// started yet.
+fn body_of(pane: &Pane, snap: &Snapshot) -> Option<AnyElement> {
+    if pane.kind.is_terminal() {
+        snap.views.get(&pane.id).map(|view| view.clone().into_any_element())
+    } else {
+        snap.tools.get(&pane.id).map(|view| view.clone().into_any_element())
+    }
+}
+
+/// A terminal is focused when it has the keyboard; a tool, when it is the one last clicked.
+fn is_focused(ws: &Workspace, pane: &Pane, snap: &Snapshot) -> bool {
+    if pane.kind.is_terminal() {
+        snap.focused.contains(&pane.id)
+    } else {
+        ws.active_pane_id.as_deref() == Some(pane.id.as_str())
+    }
+}
+
 fn free_area(ws: &Workspace, snap: &Snapshot, theme: &Theme, state: &Entity<AppState>) -> AnyElement {
     let mut order: Vec<usize> = (0..ws.panes.len()).collect();
     order.sort_by_key(|i| ws.active_pane_id.as_deref() == Some(ws.panes[*i].id.as_str()));
@@ -963,9 +1070,9 @@ fn free_area(ws: &Workspace, snap: &Snapshot, theme: &Theme, state: &Entity<AppS
         });
     for i in order {
         let pane = &ws.panes[i];
-        let Some(view) = snap.views.get(&pane.id) else { continue };
+        let Some(body) = body_of(pane, snap) else { continue };
         let rect = ws.free.get(&pane.id).copied().unwrap_or_else(|| layout::cascade(i));
-        let frame = pane_frame(i, pane, view.clone(), snap.focused.contains(&pane.id), Some(rect), snap, theme, state);
+        let frame = pane_frame(i, pane, body, is_focused(ws, pane, snap), Some(rect), snap, theme, state);
         area = area.child(
             div()
                 .absolute()
@@ -999,8 +1106,8 @@ fn pane_grid(ws: &Workspace, snap: &Snapshot, theme: &Theme, state: &Entity<AppS
         .iter()
         .enumerate()
         .map(|(i, pane)| {
-            snap.views.get(&pane.id).map(|view| {
-                pane_frame(i, pane, view.clone(), snap.focused.contains(&pane.id), None, snap, theme, state)
+            body_of(pane, snap).map(|body| {
+                pane_frame(i, pane, body, is_focused(ws, pane, snap), None, snap, theme, state)
             })
         })
         .collect();

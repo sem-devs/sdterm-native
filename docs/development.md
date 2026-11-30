@@ -10,6 +10,14 @@ src/layout.rs       how a workspace arranges its terminals, as a tree of splits
 src/model.rs        the data, in the same JSON layout as the Electron app's sdterm.json
 src/store.rs        reading and writing the data file (atomic saves, import from Electron)
 src/ui/             the views: sidebar, panes, settings, charts, menus, form controls
+src/ui/tools/       the panes that are not terminals: files, notes, git, web
+src/ui/office.rs    the office view: paints the 3D scene, turns it, dresses the people
+src/office/         the 3D itself, no window, all tested: geom (solids), scene (room, areas, desks,
+                    people, in chunks), mod (camera, plan, drawing, picking)
+src/markdown.rs     the Markdown reader (the notes' storage format)
+src/richtext.rs     the document of the notes pane: blocks, runs, editing, to and from Markdown
+src/gitinfo.rs      runs git and parses what it prints (status, log, diff)
+src/filetree.rs     the folder tree of the files pane
 src/monitors.rs     the pop-out windows
 src/resources.rs    the sampler behind the monitors
 src/updater.rs      self-update
@@ -24,11 +32,45 @@ move to another window with its processes.
 Views never change data themselves. They read a snapshot of the state and call methods on it, so every
 change goes through the same checks and the same saving.
 
+## Panes
+
+A pane is a terminal or one of the tools (`model::PaneKind`). Only terminals have a shell in
+`AppState::sessions`; a tool's view belongs to the window that shows it (`ui::Root::tools`) and reads
+what it points at (`Pane::target`, `Pane::body`) from the shared state, so closing one and bringing it
+back from Recent loses nothing. Files that do not know `kind` read every pane as a terminal.
+
+The web pane is the system's web view (`wry`): a native view placed over the area the pane reserves,
+above the window's own drawing. The window hides it while a menu is open or the workspace is not on
+screen (`Root::place_pages`). It exists on macOS and Windows only; on Linux GPUI has no host for one and
+the pane opens the page in the browser. Copy and paste inside a page need the page's own context menu
+until the app has an Edit menu.
+
+## The notes editor
+
+`ui/tools/notes.rs` is a small word processor on `richtext::Doc`. Text is laid out by GPUI (`StyledText`), and
+the caret, the selection and clicks are found from the text layout of each block. Typing arrives
+through the same input protocol as the text field, so dictation and accents work. Keys that mean
+something to the whole app (Cmd+B hides the sidebar) are bound again for the `NotesEditor` context.
+
+## The office
+
+`office` is plain geometry: solids cut into flat faces, a perspective camera, shaded faces sorted far to
+near, and the plan of the room. The scene is built in chunks (the room, each plant, each station): the
+view builds and tessellates a chunk that does not move once and paints it again from what it kept, so
+only someone typing costs anything per frame. The room is always bigger than the window, with floor to
+the horizon under it, so the outside is never seen. The view paints what `office::draw` returns. To look at the scene without a window,
+run `SDTERM_OFFICE_PNG=/some/folder cargo test the_office_can_be_seen` and open the pictures. Who sits
+where comes from `activity::observe` (the program in front of each terminal, `agent_of`) and from how
+long ago the terminal last wrote (`TerminalView::quiet_for`).
+
 ## Testing
 
 `cargo test` covers the logic: the data model against a real Electron file, layouts, the store,
 resource numbers, the update feed and download, the text field's cursor moves. The views are not under
 test: GPUI has no way to see a window from the command line, so they are checked by hand.
+
+`SDTERM_DATA_DIR=/some/folder` makes the app read and write its data there instead of the real one,
+to try things without touching your workspaces.
 
 On macOS, run the app from a bundle (`scripts/bundle-dev.sh`, then `open -n "target/debug/bundle/sdterm native.app"`).
 A bare program has no bundle identifier, and then macOS dictation never starts recording. The debug

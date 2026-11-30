@@ -15,7 +15,7 @@ use crate::layout;
 use crate::metrics::WidgetKind;
 use crate::resources::ResourceFeed;
 use crate::model::{
-    FreeRect, LayoutId, PANE_COLORS, Pane, PaneColor, PersistedWorkspaces, RECENT_LIMIT, RecentPane,
+    FreeRect, LayoutId, PANE_COLORS, Pane, PaneColor, PaneKind, PersistedWorkspaces, RECENT_LIMIT, RecentPane,
     Settings, StoreData, Workspace, new_id,
 };
 use crate::session::{self, Session};
@@ -48,6 +48,8 @@ pub const SETTINGS_SECTIONS: [(SettingsSection, &str); 7] = [
 pub enum View {
     Terminals,
     Settings,
+    /// The 3D office: a desk for every terminal, a person at every one with a program running.
+    Office,
 }
 
 /// Something being renamed or written in place.
@@ -66,6 +68,8 @@ pub enum Menu {
     ConfirmDelete(String),
     /// The three dots of a terminal's title: move it, show its folder, close it.
     Pane(String),
+    /// What to open next to the terminals: a terminal, files, notes, git, a web page.
+    NewPane,
 }
 
 pub struct AppState {
@@ -88,6 +92,10 @@ pub struct AppState {
     pub resources: Entity<ResourceFeed>,
     /// The pop-out windows that are open.
     pub widgets: HashMap<WidgetKind, AnyWindowHandle>,
+    /// The office in a window of its own, when it is open.
+    pub office_window: Option<AnyWindowHandle>,
+    /// The app windows that are open, by id, to bring one to the front.
+    pub window_handles: HashMap<String, AnyWindowHandle>,
     pub settings_section: SettingsSection,
     pub show_parked: bool,
     /// Whether the list of recently closed terminals is open in the sidebar.
@@ -95,6 +103,12 @@ pub struct AppState {
     /// What each terminal without a name of its own is called, from what it is doing (see
     /// `activity`), by terminal id.
     pub auto_titles: HashMap<String, String>,
+    /// Terminals whose program rang the bell lately, and when: it wants you. Going there clears it.
+    pub alerts: HashMap<String, std::time::Instant>,
+    /// The program in front of each terminal that is not at its prompt, by terminal id: who is at work.
+    pub programs: HashMap<String, activity::Program>,
+    /// What each web pane's page calls itself, by pane id.
+    pub page_titles: HashMap<String, String>,
     pub update: UpdateStatus,
     offer: Option<Offer>,
     pub confirm_reset: bool,
@@ -116,6 +130,8 @@ pub fn pane_label(pane: &Pane, index: usize, auto: Option<&str>) -> String {
         pane.name.clone()
     } else if let Some(auto) = auto.filter(|a| !a.trim().is_empty()) {
         auto.to_string()
+    } else if !pane.kind.is_terminal() {
+        pane.kind.default_title(&pane.target)
     } else {
         format!("Terminal {}", index + 1)
     }
@@ -166,12 +182,7 @@ impl AppState {
         let empty = data.workspaces.as_ref().is_none_or(|w| w.workspaces.is_empty());
         if empty {
             let mut ws = Workspace::new("Workspace 1", &window_id);
-            ws.panes.push(Pane {
-                id: new_id("p"),
-                name: String::new(),
-                note: String::new(),
-                color: Some(PANE_COLORS[0]),
-            });
+            ws.panes.push(Pane::terminal(new_id("p"), String::new(), String::new(), Some(PANE_COLORS[0])));
             ws.active_pane_id = Some(ws.panes[0].id.clone());
             data.workspaces = Some(PersistedWorkspaces {
                 active_by_window: HashMap::from([(window_id.clone(), ws.id.clone())]),
@@ -196,6 +207,11 @@ impl AppState {
             show_parked: false,
             show_recent: false,
             auto_titles: HashMap::new(),
+            page_titles: HashMap::new(),
+            programs: HashMap::new(),
+            alerts: HashMap::new(),
+            office_window: None,
+            window_handles: HashMap::new(),
             update: UpdateStatus::Idle,
             offer: None,
             confirm_reset: false,
@@ -220,7 +236,7 @@ impl AppState {
 
     // ---- Reading ------------------------------------------------------------------------
 
-    fn all(&self) -> &[Workspace] {
+    pub fn all(&self) -> &[Workspace] {
         self.data.workspaces.as_ref().map_or(&[], |w| w.workspaces.as_slice())
     }
 
@@ -322,7 +338,7 @@ impl AppState {
             .iter()
             .filter(|w| !w.parked)
             .flat_map(|w| w.panes.iter().map(move |p| (w, p)))
-            .filter(|(_, p)| !self.sessions.contains_key(&p.id))
+            .filter(|(_, p)| p.kind.is_terminal() && !self.sessions.contains_key(&p.id))
             .map(|(w, p)| (p.id.clone(), self.start_dir(w, &p.id)))
             .collect();
 
@@ -331,9 +347,19 @@ impl AppState {
         for (pane_id, cwd) in wanted {
             let me = cx.weak_entity();
             let id = pane_id.clone();
-            let started = session::spawn(cx, &settings, &theme, &cwd, move |cx| {
-                me.update(cx, |state, cx| state.shell_exited(&id, cx)).ok();
-            });
+            let (bell_me, bell_id) = (me.clone(), pane_id.clone());
+            let started = session::spawn(
+                cx,
+                &settings,
+                &theme,
+                &cwd,
+                move |cx| {
+                    me.update(cx, |state, cx| state.shell_exited(&id, cx)).ok();
+                },
+                move |cx| {
+                    bell_me.update(cx, |state, cx| state.rang(&bell_id, cx)).ok();
+                },
+            );
             match started {
                 Ok(session) => {
                     self.sessions.insert(pane_id, session);
@@ -405,10 +431,11 @@ impl AppState {
             loop {
                 cx.background_executor().timer(Duration::from_secs(2)).await;
                 let Ok(probes) = this.update(cx, |state, cx| state.title_probes(cx)) else { break };
-                let titles = cx.background_executor().spawn(async move { activity::titles(probes) }).await;
+                let seen = cx.background_executor().spawn(async move { activity::observe(probes) }).await;
                 let alive = this.update(cx, |state, cx| {
-                    if state.auto_titles != titles {
-                        state.auto_titles = titles;
+                    if state.auto_titles != seen.titles || state.programs != seen.programs {
+                        state.auto_titles = seen.titles;
+                        state.programs = seen.programs;
                         cx.notify();
                     }
                 });
@@ -483,6 +510,22 @@ impl AppState {
     pub fn set_view(&mut self, view: View, cx: &mut Context<Self>) {
         self.views.insert(self.window_id.clone(), view);
         cx.notify();
+    }
+
+    /// Shows `view` in the window `window`, whichever one is current.
+    pub fn set_view_of(&mut self, window: &str, view: View, cx: &mut Context<Self>) {
+        self.views.insert(window.to_string(), view);
+        cx.notify();
+    }
+
+    /// Brings an app window to the front (the office lives in a window of its own and points at
+    /// terminals of the others).
+    pub fn reveal_window(&self, window: &str, cx: &mut Context<Self>) {
+        if let Some(handle) = self.window_handles.get(window).copied() {
+            cx.defer(move |cx| {
+                let _ = handle.update(cx, |_, window, _| window.activate_window());
+            });
+        }
     }
 
     pub fn set_settings_section(&mut self, section: SettingsSection, cx: &mut Context<Self>) {
@@ -592,6 +635,15 @@ impl AppState {
 
     /// The folder a terminal's shell is in, or its workspace's folder.
     pub fn pane_folder(&self, pane_id: &str) -> Option<PathBuf> {
+        if let Some((ws, i)) = self.find_pane(pane_id) {
+            let pane = &ws.panes[i];
+            if pane.kind.targets_folder() {
+                return Some(pane.target.clone()).filter(|d| is_dir(d)).map(PathBuf::from);
+            }
+            if !pane.kind.is_terminal() {
+                return Some(ws.folder.clone()).filter(|d| is_dir(d)).map(PathBuf::from);
+            }
+        }
         let remembered = self.data.pane_cwds.get(pane_id).filter(|d| is_dir(d)).map(PathBuf::from);
         remembered.or_else(|| {
             self.find_pane(pane_id)
@@ -986,25 +1038,84 @@ impl AppState {
         } else {
             None
         };
-        Pane { id: new_id("p"), name: String::new(), note: String::new(), color }
+        Pane::terminal(new_id("p"), String::new(), String::new(), color)
     }
 
     /// Adds a terminal to the workspace you are looking at.
     pub fn add_pane(&mut self, cx: &mut Context<Self>) {
+        self.add_pane_of(PaneKind::Terminal, cx);
+    }
+
+    /// Adds a pane of any kind to the workspace you are looking at. Files and git start in the
+    /// workspace's folder, or the folder of the terminal you were working in.
+    pub fn add_pane_of(&mut self, kind: PaneKind, cx: &mut Context<Self>) {
+        self.add_pane_with(kind, None, cx);
+    }
+
+    /// A new terminal that starts in `folder`.
+    pub fn add_terminal_in(&mut self, folder: &Path, cx: &mut Context<Self>) {
+        self.add_pane_with(PaneKind::Terminal, Some(folder.to_path_buf()), cx);
+    }
+
+    fn add_pane_with(&mut self, kind: PaneKind, folder: Option<PathBuf>, cx: &mut Context<Self>) {
         let Some(id) = self.active_id() else { return };
         let Some(ws) = self.ws(&id) else { return };
         if ws.parked {
             return;
         }
-        let pane = self.new_pane_for(ws);
+        let mut pane = self.new_pane_for(ws);
+        pane.kind = kind;
+        if kind.targets_folder() {
+            let from_terminal = ws.active_pane_id.as_deref().and_then(|p| self.pane_folder(p));
+            let own = Some(ws.folder.clone()).filter(|f| is_dir(f)).map(PathBuf::from);
+            pane.target = own.or(from_terminal).unwrap_or_else(home).to_string_lossy().to_string();
+        }
         let pane_id = pane.id.clone();
+        if let Some(folder) = folder.filter(|f| f.is_dir()) {
+            if kind.is_terminal() {
+                self.data.pane_cwds.insert(pane_id.clone(), folder.to_string_lossy().to_string());
+            }
+        }
         if let Some(ws) = self.ws_mut(&id) {
             ws.panes.push(pane);
             ws.active_pane_id = Some(pane_id.clone());
         }
         self.ensure_sessions(cx);
-        self.pending_focus = Some(pane_id);
+        if kind.is_terminal() {
+            self.pending_focus = Some(pane_id);
+        }
         self.changed(cx);
+    }
+
+    /// Points a tool pane somewhere else: another folder, another address.
+    pub fn set_pane_target(&mut self, pane_id: &str, target: &str, cx: &mut Context<Self>) {
+        if let Some(p) = self.pane_mut(pane_id) {
+            let target = target.trim().to_string();
+            if p.target != target {
+                p.target = target;
+                self.changed(cx);
+            }
+        }
+    }
+
+    /// The title a web pane's page gave itself, for the pane's header.
+    pub fn set_page_title(&mut self, pane_id: &str, title: &str, cx: &mut Context<Self>) {
+        let title: String = title.chars().take(80).collect();
+        if self.page_titles.get(pane_id) != Some(&title) {
+            self.page_titles.insert(pane_id.to_string(), title);
+            cx.notify();
+        }
+    }
+
+    /// What is written in a notes pane. Saved with the rest, a moment after the last key.
+    pub fn set_pane_body(&mut self, pane_id: &str, body: &str, cx: &mut Context<Self>) {
+        if let Some(p) = self.pane_mut(pane_id) {
+            if p.body != body {
+                p.body = body.to_string();
+                // Not `changed`: typing must not re-run the layout fix-ups of every keystroke.
+                self.schedule_save(cx);
+            }
+        }
     }
 
     pub fn close_pane(&mut self, pane_id: &str, cx: &mut Context<Self>) {
@@ -1023,6 +1134,23 @@ impl AppState {
             self.pending_focus = Some(next);
         }
         self.changed(cx);
+    }
+
+    /// A terminal's program rang the bell. It is only worth noting for one you are not looking at.
+    pub fn rang(&mut self, pane_id: &str, cx: &mut Context<Self>) {
+        let focused = self.active().and_then(|w| w.active_pane_id.as_deref()) == Some(pane_id)
+            && self.view_of(&self.window_id) == View::Terminals;
+        if !focused && self.sessions.contains_key(pane_id) {
+            self.alerts.insert(pane_id.to_string(), std::time::Instant::now());
+            cx.notify();
+        }
+    }
+
+    /// Changes the office (the room, a person's look) and saves it.
+    pub fn update_office(&mut self, cx: &mut Context<Self>, change: impl FnOnce(&mut crate::model::OfficeStyle)) {
+        change(&mut self.data.office);
+        self.schedule_save(cx);
+        cx.notify();
     }
 
     /// The shell ended by itself (the user typed `exit`): the terminal goes with it.
@@ -1047,7 +1175,10 @@ impl AppState {
             .unwrap_or_default();
         let away_from_home =
             !cwd.is_empty() && Path::new(&cwd) != home().as_path() && Path::new(&cwd) != Path::new("/");
-        if pane.name.trim().is_empty() && pane.note.trim().is_empty() && !away_from_home {
+        // A tool pane holds something of its own (the notes, the page), so it is always kept.
+        let worth_keeping = !pane.kind.is_terminal()
+            && (!pane.body.trim().is_empty() || !pane.target.is_empty() || !pane.name.trim().is_empty());
+        if !worth_keeping && pane.name.trim().is_empty() && pane.note.trim().is_empty() && !away_from_home {
             return;
         }
         let entry = RecentPane {
@@ -1059,11 +1190,19 @@ impl AppState {
             cwd,
             workspace: ws.name.clone(),
             closed_at: now_secs(),
+            kind: pane.kind,
+            target: pane.target.clone(),
+            body: pane.body.clone(),
         };
         // Closing and reopening the same terminal again and again keeps one entry.
-        self.data
-            .recent
-            .retain(|r| !(r.name == entry.name && r.cwd == entry.cwd && r.note == entry.note));
+        self.data.recent.retain(|r| {
+            !(r.name == entry.name
+                && r.cwd == entry.cwd
+                && r.note == entry.note
+                && r.kind == entry.kind
+                && r.target == entry.target
+                && r.body == entry.body)
+        });
         self.data.recent.insert(0, entry);
         self.data.recent.truncate(RECENT_LIMIT);
     }
@@ -1076,7 +1215,11 @@ impl AppState {
         if self.ws(&ws_id).is_none_or(|w| w.parked) {
             return;
         }
-        let pane = Pane { id: new_id("p"), name: entry.name, note: entry.note, color: entry.color };
+        let entry_is_terminal = entry.kind.is_terminal();
+        let mut pane = Pane::terminal(new_id("p"), entry.name, entry.note, entry.color);
+        pane.kind = entry.kind;
+        pane.target = entry.target;
+        pane.body = entry.body;
         let pane_id = pane.id.clone();
         if !entry.cwd.is_empty() {
             self.data.pane_cwds.insert(pane_id.clone(), entry.cwd);
@@ -1087,7 +1230,9 @@ impl AppState {
         }
         self.data.recent.retain(|r| r.id != recent_id);
         self.ensure_sessions(cx);
-        self.pending_focus = Some(pane_id);
+        if entry_is_terminal {
+            self.pending_focus = Some(pane_id);
+        }
         self.changed(cx);
     }
 
@@ -1102,6 +1247,7 @@ impl AppState {
     }
 
     pub fn focus_pane(&mut self, pane_id: &str, cx: &mut Context<Self>) {
+        self.alerts.remove(pane_id);
         let ws_id = self.find_pane(pane_id).map(|(w, _)| w.id.clone());
         if let Some(ws_id) = ws_id {
             if let Some(ws) = self.ws_mut(&ws_id) {
@@ -1114,6 +1260,7 @@ impl AppState {
     /// Selects a terminal from anywhere (the sidebar, a click): shows its workspace, makes it the
     /// active one there and asks for the keyboard focus to move to it.
     pub fn focus_pane_and_select(&mut self, pane_id: &str, cx: &mut Context<Self>) {
+        self.alerts.remove(pane_id);
         let Some((ws_id, window)) =
             self.find_pane(pane_id).map(|(w, _)| (w.id.clone(), w.window_id.clone()))
         else {
