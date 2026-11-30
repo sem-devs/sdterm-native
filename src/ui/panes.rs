@@ -676,7 +676,8 @@ fn pane_frame(
     // Open the terminal's folder in Finder or Explorer.
     let reveal_state = state.clone();
     let reveal_id = pane.id.clone();
-    let reveal = (!matches!(pane.kind, PaneKind::Notes | PaneKind::Web)).then(|| {
+    let remote_files = pane.kind == PaneKind::Files && !pane.body.is_empty();
+    let reveal = (!matches!(pane.kind, PaneKind::Notes | PaneKind::Web) && !remote_files).then(|| {
         mini_icon_button(
             ("pane-folder", index),
             Icon::FolderOpen,
@@ -797,6 +798,17 @@ fn pane_menu(pane: &Pane, snap: &Snapshot, theme: &Theme, state: &Entity<AppStat
     panel = panel.child(menu_item("pm-edit", "Name, note and color\u{2026}", theme, false, move |cx| {
         edit_state.update(cx, |s, cx| s.begin_edit(Edit::PaneDetails(edit_id.clone()), cx))
     }));
+
+    // A terminal on another computer: that computer's files, beside it.
+    if let Some(host) = snap.ssh_hosts.get(&pane.id) {
+        let (st, pane_id) = (state.clone(), pane.id.clone());
+        panel = panel.child(menu_item("pm-ssh-files", format!("Files of {host}"), theme, false, move |cx| {
+            st.update(cx, |s, cx| {
+                s.close_menu(cx);
+                s.browse_remote_files(&pane_id, cx)
+            })
+        }));
+    }
 
     // Any workspace that is running, wherever it is shown.
     let current = snap.workspaces.iter().find(|w| w.panes.iter().any(|p| p.id == pane.id)).map(|w| w.id.clone());

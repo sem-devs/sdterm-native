@@ -7,7 +7,7 @@
 
 use std::collections::HashMap;
 
-use sysinfo::{Pid, ProcessesToUpdate, System};
+use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
 
 /// The longest title: it has to fit a terminal's header and the sidebar.
 const MAX_CHARS: usize = 48;
@@ -146,6 +146,8 @@ pub fn agent_of(program: &str, osc: &str) -> Option<Agent> {
 pub struct Program {
     pub name: String,
     pub agent: Option<Agent>,
+    /// The computer it is connected to, when the program is an ssh session.
+    pub ssh: Option<crate::ssh::Target>,
 }
 
 /// What the terminals are doing: their titles, and the program in front of each one that is not at its
@@ -168,7 +170,8 @@ pub fn observe(probes: Vec<Probe>) -> Observed {
     let mut system = System::new().ok();
     if let Some(system) = system.as_mut() {
         if !running.is_empty() {
-            system.refresh_processes(ProcessesToUpdate::Some(&running), true);
+            // The command line too: it says which computer an ssh session is on.
+            system.refresh_processes_specifics(ProcessesToUpdate::Some(&running), true, ProcessRefreshKind::nothing().with_cmd(UpdateKind::OnlyIfNotSet));
         }
     }
     let mut seen = Observed::default();
@@ -180,13 +183,19 @@ pub fn observe(probes: Vec<Probe>) -> Observed {
             .map(|p| p.name().to_string_lossy().to_string())
             .filter(|name| !name.is_empty() && !is_shell(name));
         if let Some(name) = &program {
+            let ssh = (name == "ssh")
+                .then(|| probe.foreground)
+                .flatten()
+                .and_then(|fg| system.as_ref()?.process(Pid::from_u32(fg)))
+                .map(|p| p.cmd().iter().map(|a| a.to_string_lossy().to_string()).collect::<Vec<_>>())
+                .and_then(|argv| crate::ssh::parse_command(&argv));
             // On Windows nothing tells the foreground program: the title is all there is.
             seen.programs.insert(
                 probe.pane.clone(),
-                Program { name: name.clone(), agent: agent_of(name, &probe.osc) },
+                Program { name: name.clone(), agent: agent_of(name, &probe.osc), ssh },
             );
         } else if let Some(agent) = agent_of("", &probe.osc).filter(|_| probe.foreground.is_none()) {
-            seen.programs.insert(probe.pane.clone(), Program { name: agent.label().to_string(), agent: Some(agent) });
+            seen.programs.insert(probe.pane.clone(), Program { name: agent.label().to_string(), agent: Some(agent), ssh: None });
         }
         if let Some(title) = compose(probe.cwd.as_deref(), &probe.osc, program.as_deref(), home.as_deref()) {
             seen.titles.insert(probe.pane, title);

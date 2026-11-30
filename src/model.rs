@@ -389,6 +389,8 @@ pub struct TerminalSettings {
 pub struct WorkspaceSettings {
     pub restore_on_launch: bool,
     pub auto_color: bool,
+    /// Open the files of a computer next to a terminal that connects to it with ssh.
+    pub ssh_files: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -464,7 +466,7 @@ impl Default for TerminalSettings {
 
 impl Default for WorkspaceSettings {
     fn default() -> Self {
-        Self { restore_on_launch: true, auto_color: true }
+        Self { restore_on_launch: true, auto_color: true, ssh_files: true }
     }
 }
 

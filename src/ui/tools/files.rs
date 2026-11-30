@@ -2,6 +2,10 @@
 //!
 //! Click a folder to open or close it, double-click a file to open it with its own program, drag a
 //! file onto a terminal to type its path there.
+//!
+//! Beside a terminal that runs ssh it shows the files of that computer instead (see `ssh`): the
+//! folders are asked for in the background, and a path dragged from it into the terminal is a path
+//! on the computer the terminal is on.
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -16,6 +20,7 @@ use super::super::parts::{DragGhost, Icon, PathDrag, icon, mini_icon_button, tex
 use super::{bar, expand_home, message, pick_folder, shorten_home};
 use crate::filetree::{self, Entry, Row};
 use crate::model::Pane;
+use crate::ssh;
 use crate::state::AppState;
 use crate::text_input::{InputEvent, TextInput};
 use crate::theme::Theme;
@@ -32,22 +37,49 @@ pub struct FilesView {
     hidden: bool,
     scroll: UniformListScrollHandle,
     path: Entity<TextInput>,
+    /// The computer whose files these are, when they are not this one's.
+    remote: Option<ssh::Target>,
+    /// Folders of the other computer being asked for.
+    loading: HashSet<PathBuf>,
+    /// Why the other computer's files are not shown.
+    problem: Option<String>,
+    /// Whether the selected thing is a folder (the other computer's files cannot be asked about here).
+    selected_dir: bool,
     _sub: Subscription,
+}
+
+/// How a folder is written in the path field: `user@host:/path` for another computer.
+fn shown_path(remote: &Option<ssh::Target>, root: &Path) -> String {
+    match remote {
+        Some(t) => format!("{}:{}", t.label(), root.to_string_lossy()),
+        None => shorten_home(root),
+    }
 }
 
 impl FilesView {
     pub fn new(pane: &Pane, state: Entity<AppState>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let root = PathBuf::from(&pane.target);
-        let path = cx.new(|cx| TextInput::new(&shorten_home(&root), "Folder", false, false, window, cx));
+        let remote = ssh::Target::from_json(&pane.body);
+        let path = cx.new(|cx| TextInput::new(&shown_path(&remote, &root), "Folder", false, false, window, cx));
         let _sub = cx.subscribe_in(&path, window, |this, input, event: &InputEvent, _window, cx| match event {
-            InputEvent::Submit(text) => this.go(expand_home(text), cx),
+            InputEvent::Submit(text) => {
+                let typed = match &this.remote {
+                    Some(t) => {
+                        let text = text.trim();
+                        let text = text.strip_prefix(&t.label()).and_then(|r| r.strip_prefix(':')).unwrap_or(text);
+                        if text.starts_with('/') || text == "~" { PathBuf::from(text) } else { this.root.join(text) }
+                    }
+                    None => expand_home(text),
+                };
+                this.go(typed, cx)
+            }
             InputEvent::Cancel | InputEvent::Blur(_) => {
-                let shown = shorten_home(&this.root);
+                let shown = shown_path(&this.remote, &this.root);
                 input.update(cx, |i, cx| i.set_text(&shown, cx));
             }
             _ => {}
         });
-        Self {
+        let mut view = Self {
             pane: pane.id.clone(),
             state,
             root,
@@ -59,13 +91,77 @@ impl FilesView {
             hidden: false,
             scroll: UniformListScrollHandle::new(),
             path,
+            remote,
+            loading: HashSet::new(),
+            problem: None,
+            selected_dir: false,
             _sub,
+        };
+        view.connect(cx);
+        view
+    }
+
+    /// For another computer: finds its home folder, where the pane starts.
+    fn connect(&mut self, cx: &mut Context<Self>) {
+        let Some(target) = self.remote.clone() else { return };
+        if !self.root.to_string_lossy().starts_with('~') && !self.root.as_os_str().is_empty() {
+            return;
         }
+        self.problem = None;
+        cx.spawn(async move |this, cx| {
+            let found = cx.background_executor().spawn(async move { ssh::home(&target) }).await;
+            this.update(cx, |this, cx| match found {
+                Ok(home) => this.go(PathBuf::from(home), cx),
+                Err(why) => {
+                    this.problem = Some(why);
+                    cx.notify();
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Asks the other computer what is in a folder, in the background.
+    fn fetch_dir(&mut self, dir: PathBuf, cx: &mut Context<Self>) {
+        let Some(target) = self.remote.clone() else { return };
+        if !self.loading.insert(dir.clone()) {
+            return;
+        }
+        let hidden = self.hidden;
+        cx.spawn(async move |this, cx| {
+            let name = dir.to_string_lossy().to_string();
+            let asked = name.clone();
+            let result = cx.background_executor().spawn(async move { ssh::list(&target, &asked, hidden) }).await;
+            this.update(cx, |this, cx| {
+                this.loading.remove(&dir);
+                match result {
+                    Ok(items) => {
+                        let base = name.trim_end_matches('/').to_string();
+                        let entries = items
+                            .into_iter()
+                            .map(|i| Entry { path: PathBuf::from(format!("{base}/{}", i.name)), name: i.name, is_dir: i.is_dir })
+                            .collect();
+                        this.cache.insert(dir, entries);
+                    }
+                    // A folder that cannot be listed is empty here; the top one failing is the news.
+                    Err(why) if dir == this.root => this.problem = Some(why),
+                    Err(_) => {
+                        this.cache.insert(dir, Vec::new());
+                    }
+                }
+                this.dirty = true;
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
     }
 
     /// Shows another folder. The pane remembers it, so it is the same one on the next start.
     fn go(&mut self, folder: PathBuf, cx: &mut Context<Self>) {
-        if !folder.is_dir() {
+        // A folder of another computer cannot be looked at from here: it is asked for when it is shown.
+        if self.remote.is_none() && !folder.is_dir() {
             let shown = shorten_home(&self.root);
             self.path.update(cx, |i, cx| i.set_text(&shown, cx));
             return;
@@ -77,11 +173,13 @@ impl FilesView {
     }
 
     fn adopt(&mut self, folder: PathBuf, cx: &mut Context<Self>) {
-        let shown = shorten_home(&folder);
+        let shown = shown_path(&self.remote, &folder);
         self.path.update(cx, |i, cx| i.set_text(&shown, cx));
         self.root = folder;
         self.open.clear();
         self.cache.clear();
+        self.problem = None;
+        self.loading.clear();
         self.selected = None;
         self.dirty = true;
         cx.notify();
@@ -89,6 +187,11 @@ impl FilesView {
 
     fn refresh(&mut self, cx: &mut Context<Self>) {
         self.cache.clear();
+        self.problem = None;
+        self.loading.clear();
+        if self.remote.is_some() && self.root.to_string_lossy().starts_with('~') {
+            self.connect(cx);
+        }
         self.dirty = true;
         cx.notify();
     }
@@ -105,12 +208,13 @@ impl FilesView {
         let Some(row) = self.rows.get(ix) else { return };
         let path = row.entry.path.clone();
         self.selected = Some(path.clone());
+        self.selected_dir = row.entry.is_dir;
         if row.entry.is_dir {
             if !self.open.remove(&path) {
                 self.open.insert(path);
             }
             self.dirty = true;
-        } else if event.click_count() >= 2 {
+        } else if event.click_count() >= 2 && self.remote.is_none() {
             cx.open_with_system(&path);
         }
         cx.notify();
@@ -122,7 +226,51 @@ impl FilesView {
         }
     }
 
+    /// What can be done with the selected thing on another computer: go into a folder, copy a file
+    /// here, copy its path.
+    fn remote_actions(&self, selected: &Path, target: ssh::Target, theme: &Theme, cx: &mut Context<Self>) -> gpui::Div {
+        let name = selected.file_name().map_or_else(|| selected.to_string_lossy().to_string(), |n| n.to_string_lossy().to_string());
+        let (path, copy_path, is_dir) = (selected.to_path_buf(), selected.to_string_lossy().to_string(), self.selected_dir);
+        let view = cx.entity();
+        let bar = div()
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap_1()
+            .h(px(34.))
+            .px_2()
+            .border_t_1()
+            .border_color(theme.border)
+            .text_size(px(12.))
+            .child(div().flex_1().min_w(px(0.)).truncate().text_color(theme.muted_foreground).child(name));
+        let bar = if is_dir {
+            bar.child(text_button("file-open", "Open here", theme, false, move |cx| {
+                let p = path.clone();
+                view.update(cx, |v, cx| v.go(p, cx))
+            }))
+        } else {
+            let remote_path = selected.to_string_lossy().to_string();
+            bar.child(text_button("file-download", "Download", theme, false, move |cx| {
+                let (t, p) = (target.clone(), remote_path.clone());
+                let folder = dirs::download_dir().unwrap_or_else(|| PathBuf::from("."));
+                cx.spawn(async move |cx| {
+                    let got = cx.background_executor().spawn(async move { ssh::download(&t, &p, &folder) }).await;
+                    if let Ok(to) = got {
+                        cx.update(|cx| cx.reveal_path(&to)).ok();
+                    }
+                })
+                .detach();
+            }))
+        };
+        bar.child(mini_icon_button("file-copy", Icon::Copy, "Copy the path", theme, move |cx| {
+            cx.write_to_clipboard(ClipboardItem::new_string(copy_path.clone()))
+        }))
+    }
+
     fn actions(&self, selected: &Path, theme: &Theme, cx: &mut Context<Self>) -> gpui::Div {
+        if let Some(target) = self.remote.clone() {
+            return self.remote_actions(selected, target, theme, cx);
+        }
         let is_dir = selected.is_dir();
         let name = selected.file_name().map_or_else(|| selected.to_string_lossy().to_string(), |n| n.to_string_lossy().to_string());
         let (open_path, reveal_path, copy_path) = (selected.to_path_buf(), selected.to_path_buf(), selected.to_path_buf());
@@ -167,9 +315,26 @@ impl Render for FilesView {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.sync(cx);
         let theme = cx.global::<Theme>().clone();
-        let exists = self.root.is_dir();
+        let remote = self.remote.is_some();
+        // Another computer's folders are not on this disk: they are there when they have been asked for.
+        let waiting = remote && self.problem.is_none() && self.root.to_string_lossy().starts_with('~');
+        let exists = remote || self.root.is_dir();
         if self.dirty {
-            self.rows = if exists {
+            self.rows = if remote {
+                if waiting || self.problem.is_some() {
+                    Vec::new()
+                } else {
+                    let mut wanted: Vec<PathBuf> = Vec::new();
+                    let rows = filetree::flatten_with(&self.root, &self.open, &mut self.cache, &mut |dir| {
+                        wanted.push(dir.to_path_buf());
+                        None
+                    });
+                    for dir in wanted {
+                        self.fetch_dir(dir, cx);
+                    }
+                    rows
+                }
+            } else if exists {
                 filetree::flatten(&self.root, &self.open, &mut self.cache, self.hidden)
             } else {
                 Vec::new()
@@ -199,11 +364,24 @@ impl Render for FilesView {
             .child(mini_icon_button("files-refresh", Icon::Refresh, "Read the folder again", &theme, move |cx| {
                 refresh_view.update(cx, |v, cx| v.refresh(cx))
             }))
-            .child(mini_icon_button("files-pick", Icon::FolderOpen, "Choose a folder", &theme, move |cx| {
-                pick_view.update(cx, |_, cx| pick_folder(cx, |v: &mut FilesView, folder, cx| v.go(folder, cx)))
-            }));
+            .when(!remote, |bar| {
+                bar.child(mini_icon_button("files-pick", Icon::FolderOpen, "Choose a folder", &theme, move |cx| {
+                    pick_view.update(cx, |_, cx| pick_folder(cx, |v: &mut FilesView, folder, cx| v.go(folder, cx)))
+                }))
+            });
 
-        let body = if !exists {
+        let retry = cx.entity();
+        let body = if let Some(why) = self.problem.clone() {
+            message(&theme, Icon::Folder, "This computer's files cannot be shown", why).child(text_button(
+                "files-retry",
+                "Try again",
+                &theme,
+                true,
+                move |cx| retry.update(cx, |v, cx| v.refresh(cx)),
+            ))
+        } else if waiting {
+            message(&theme, Icon::Folder, "Connecting\u{2026}", self.remote.as_ref().map(|t| t.label()).unwrap_or_default())
+        } else if !exists {
             let view = cx.entity();
             message(&theme, Icon::Folder, "This folder is not there", shorten_home(&self.root)).child(text_button(
                 "files-choose",
@@ -212,6 +390,8 @@ impl Render for FilesView {
                 true,
                 move |cx| view.update(cx, |_, cx| pick_folder(cx, |v: &mut FilesView, folder, cx| v.go(folder, cx))),
             ))
+        } else if self.rows.is_empty() && remote && (self.loading.contains(&self.root) || !self.cache.contains_key(&self.root)) {
+            message(&theme, Icon::Folder, "Reading\u{2026}", self.remote.as_ref().map(|t| t.label()).unwrap_or_default())
         } else if self.rows.is_empty() {
             message(&theme, Icon::Folder, "Nothing here", "This folder is empty.")
         } else {
@@ -244,12 +424,12 @@ impl Render for FilesView {
                                     .text_color(fg)
                                     .when(is_selected, |d| d.bg(selected_bg))
                                     .hover(move |s| s.bg(hover_bg))
-                                    .child(div().w(px(12.)).flex_none().when(row.entry.is_dir, |d| {
-                                        d.child(icon(
-                                            if row.open { Icon::CaretDown } else { Icon::CaretRight },
-                                            12.,
-                                            muted,
-                                        ))
+                                    .child(div().w(px(12.)).flex_none().text_color(muted).when(row.entry.is_dir, |d| {
+                                        if row.loading {
+                                            d.child("\u{2026}")
+                                        } else {
+                                            d.child(icon(if row.open { Icon::CaretDown } else { Icon::CaretRight }, 12., muted))
+                                        }
                                     }))
                                     .child(icon(glyph, 15., glyph_color))
                                     .child(
@@ -272,7 +452,7 @@ impl Render for FilesView {
             )
         };
 
-        let footer = self.selected.clone().filter(|p| p.exists()).map(|p| self.actions(&p, &theme, cx));
+        let footer = self.selected.clone().filter(|p| remote || p.exists()).map(|p| self.actions(&p, &theme, cx));
         div()
             .size_full()
             .flex()

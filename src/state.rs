@@ -72,6 +72,14 @@ pub enum Menu {
     NewPane,
 }
 
+/// The files pane that goes with a terminal running ssh.
+#[derive(Clone, Debug)]
+pub struct SshLink {
+    pub pane: String,
+    /// Opened by itself (and closed by itself when ssh ends), not from the menu.
+    pub auto: bool,
+}
+
 pub struct AppState {
     pub data: StoreData,
     /// The window the user is working in: "main", "w2", ... Actions apply to it.
@@ -103,6 +111,11 @@ pub struct AppState {
     /// What each terminal without a name of its own is called, from what it is doing (see
     /// `activity`), by terminal id.
     pub auto_titles: HashMap<String, String>,
+    /// The files pane beside each terminal that runs ssh, by terminal id.
+    pub ssh_links: HashMap<String, SshLink>,
+    /// For how many looks in a row a terminal has run ssh (up to 3), or not (down to 0): a program
+    /// that blinks in and out is not a connection.
+    ssh_ticks: HashMap<String, i8>,
     /// Terminals whose program rang the bell lately, and when: it wants you. Going there clears it.
     pub alerts: HashMap<String, std::time::Instant>,
     /// The program in front of each terminal that is not at its prompt, by terminal id: who is at work.
@@ -130,6 +143,8 @@ pub fn pane_label(pane: &Pane, index: usize, auto: Option<&str>) -> String {
         pane.name.clone()
     } else if let Some(auto) = auto.filter(|a| !a.trim().is_empty()) {
         auto.to_string()
+    } else if pane.kind == PaneKind::Files && crate::ssh::Target::from_json(&pane.body).is_some() {
+        format!("Files \u{b7} {}", crate::ssh::Target::from_json(&pane.body).map(|t| t.label()).unwrap_or_default())
     } else if !pane.kind.is_terminal() {
         pane.kind.default_title(&pane.target)
     } else {
@@ -210,6 +225,8 @@ impl AppState {
             page_titles: HashMap::new(),
             programs: HashMap::new(),
             alerts: HashMap::new(),
+            ssh_links: HashMap::new(),
+            ssh_ticks: HashMap::new(),
             office_window: None,
             window_handles: HashMap::new(),
             update: UpdateStatus::Idle,
@@ -438,6 +455,7 @@ impl AppState {
                         state.programs = seen.programs;
                         cx.notify();
                     }
+                    state.sync_ssh_links(cx);
                 });
                 if alive.is_err() {
                     break;
@@ -637,6 +655,9 @@ impl AppState {
     pub fn pane_folder(&self, pane_id: &str) -> Option<PathBuf> {
         if let Some((ws, i)) = self.find_pane(pane_id) {
             let pane = &ws.panes[i];
+            if pane.kind == PaneKind::Files && !pane.body.is_empty() {
+                return None; // the folder is on another computer
+            }
             if pane.kind.targets_folder() {
                 return Some(pane.target.clone()).filter(|d| is_dir(d)).map(PathBuf::from);
             }
@@ -1119,7 +1140,14 @@ impl AppState {
     }
 
     pub fn close_pane(&mut self, pane_id: &str, cx: &mut Context<Self>) {
-        self.remember_closed(pane_id, cx);
+        self.remove_pane(pane_id, true, cx);
+    }
+
+    /// Closes a pane; with `remember` it can be brought back from the Recent list.
+    fn remove_pane(&mut self, pane_id: &str, remember: bool, cx: &mut Context<Self>) {
+        if remember {
+            self.remember_closed(pane_id, cx);
+        }
         self.end_session(pane_id);
         self.data.pane_cwds.remove(pane_id);
         for ws in self.all_mut() {
@@ -1134,6 +1162,77 @@ impl AppState {
             self.pending_focus = Some(next);
         }
         self.changed(cx);
+    }
+
+    // ---- Files of the computer a terminal is connected to ---------------------------------
+
+    /// Keeps a files pane beside every terminal that runs ssh: opens it once the connection has been
+    /// seen twice in a row, and closes it when the connection ends.
+    fn sync_ssh_links(&mut self, cx: &mut Context<Self>) {
+        let live: HashMap<String, crate::ssh::Target> =
+            self.programs.iter().filter_map(|(id, p)| p.ssh.clone().map(|t| (id.clone(), t))).collect();
+        let ids: HashSet<String> = live.keys().cloned().chain(self.ssh_ticks.keys().cloned()).collect();
+        for id in ids {
+            let present = live.contains_key(&id);
+            let n = self.ssh_ticks.entry(id.clone()).or_insert(0);
+            *n = if present { (*n + 1).min(3) } else { *n - 1 };
+            let n = *n;
+            if n <= 0 {
+                self.ssh_ticks.remove(&id);
+            }
+            if present && n >= 2 && self.data.settings.workspaces.ssh_files && !self.ssh_links.contains_key(&id) {
+                if let Some(target) = live.get(&id) {
+                    self.open_remote_files(&id, target, true, cx);
+                }
+            }
+            if n <= 0 {
+                if let Some(link) = self.ssh_links.remove(&id) {
+                    if link.auto && self.find_pane(&link.pane).is_some() {
+                        self.remove_pane(&link.pane, false, cx);
+                    }
+                }
+            }
+        }
+        // A terminal that is gone takes its files pane with it.
+        let gone: Vec<String> = self.ssh_links.keys().filter(|t| self.find_pane(t).is_none()).cloned().collect();
+        for terminal in gone {
+            if let Some(link) = self.ssh_links.remove(&terminal) {
+                if link.auto && self.find_pane(&link.pane).is_some() {
+                    self.remove_pane(&link.pane, false, cx);
+                }
+            }
+        }
+    }
+
+    /// Opens the files of the computer `terminal` is connected to, in the workspace of the terminal,
+    /// right after it.
+    fn open_remote_files(&mut self, terminal: &str, target: &crate::ssh::Target, auto: bool, cx: &mut Context<Self>) {
+        let Some((ws, at)) = self.find_pane(terminal).map(|(w, i)| (w.clone(), i)) else { return };
+        if ws.parked {
+            return;
+        }
+        let mut pane = self.new_pane_for(&ws);
+        pane.kind = PaneKind::Files;
+        pane.target = "~".to_string();
+        pane.body = target.to_json();
+        let pane_id = pane.id.clone();
+        if let Some(w) = self.ws_mut(&ws.id) {
+            w.panes.insert((at + 1).min(w.panes.len()), pane);
+        }
+        self.ssh_links.insert(terminal.to_string(), SshLink { pane: pane_id, auto });
+        self.changed(cx);
+    }
+
+    /// From the menu of a terminal that runs ssh: its computer's files, or the pane that is already there.
+    pub fn browse_remote_files(&mut self, terminal: &str, cx: &mut Context<Self>) {
+        let Some(target) = self.programs.get(terminal).and_then(|p| p.ssh.clone()) else { return };
+        if let Some(link) = self.ssh_links.get(terminal).cloned() {
+            if self.find_pane(&link.pane).is_some() {
+                self.focus_pane(&link.pane, cx);
+                return;
+            }
+        }
+        self.open_remote_files(terminal, &target, false, cx);
     }
 
     /// A terminal's program rang the bell. It is only worth noting for one you are not looking at.

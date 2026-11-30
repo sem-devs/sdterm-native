@@ -132,6 +132,8 @@ pub(crate) struct Snapshot {
     pub recent: Vec<RecentPane>,
     /// What each terminal without a name is called, from what it is doing.
     pub auto_titles: HashMap<String, String>,
+    /// The terminals that run ssh, with the computer each is connected to.
+    pub ssh_hosts: HashMap<String, String>,
     /// The workspaces a terminal can be sent to, in any window: id and what to call it.
     pub movable: Vec<(String, String)>,
     pub workspaces: Vec<Workspace>,
@@ -202,6 +204,7 @@ impl Snapshot {
             show_parked: state.show_parked,
             show_recent: state.show_recent,
             recent: state.data.recent.clone(),
+            ssh_hosts: state.programs.iter().filter_map(|(id, p)| p.ssh.as_ref().map(|t| (id.clone(), t.label()))).collect(),
             auto_titles: state.auto_titles.iter().chain(state.page_titles.iter()).map(|(k, v)| (k.clone(), v.clone())).collect(),
             movable: movable_workspaces(state),
             workspaces: state.mine_of(window_id).into_iter().cloned().collect(),

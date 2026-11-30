@@ -13,6 +13,7 @@ mod monitors;
 mod office;
 mod resources;
 mod richtext;
+mod ssh;
 mod session;
 mod state;
 mod store;

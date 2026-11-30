@@ -18,6 +18,7 @@ src/markdown.rs     the Markdown reader (the notes' storage format)
 src/richtext.rs     the document of the notes pane: blocks, runs, editing, to and from Markdown
 src/gitinfo.rs      runs git and parses what it prints (status, log, diff)
 src/filetree.rs     the folder tree of the files pane
+src/ssh.rs          which computer a terminal's ssh is on, and listing its folders with `ssh` itself
 src/monitors.rs     the pop-out windows
 src/resources.rs    the sampler behind the monitors
 src/updater.rs      self-update
@@ -44,6 +45,17 @@ above the window's own drawing. The window hides it while a menu is open or the 
 screen (`Root::place_pages`). It exists on macOS and Windows only; on Linux GPUI has no host for one and
 the pane opens the page in the browser. Copy and paste inside a page need the page's own context menu
 until the app has an Edit menu.
+
+## ssh and the files of the other computer
+
+`activity::observe` reads the command line of the foreground process; when it is `ssh`, `ssh::parse_command`
+says which computer (and the options needed to reach it again). After two looks in a row
+`AppState::sync_ssh_links` opens a files pane beside the terminal (`Pane::body` holds the target as
+JSON, `Pane::target` the folder on the other computer) and closes it when the connection ends. The
+view asks for folders in the background with the user's own `ssh` (`BatchMode`, a shared connection kept
+for two minutes), so nothing here can hang the window or ask for a password. To try it for real,
+run a throwaway `sshd` on a high port and `cargo test it_lists_the_files_of_a_real_computer -- --ignored`
+with `SDTERM_SSH_TEST` and `SDTERM_SSH_DIR` set (see the test).
 
 ## The notes editor
 

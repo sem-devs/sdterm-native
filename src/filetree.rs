@@ -20,6 +20,8 @@ pub struct Row {
     pub entry: Entry,
     pub depth: usize,
     pub open: bool,
+    /// Open, but what is in it has not arrived yet (a folder of another computer).
+    pub loading: bool,
 }
 
 /// What is in `dir`: folders first, then files, each by name without regard to case. Names that
@@ -53,26 +55,49 @@ pub fn flatten(
     cache: &mut HashMap<PathBuf, Vec<Entry>>,
     hidden: bool,
 ) -> Vec<Row> {
+    flatten_with(root, open, cache, &mut |dir| Some(list_dir(dir, hidden)))
+}
+
+/// The same, with the way to read a folder given: it may not have an answer yet (the folder is on
+/// another computer and is being asked for), and then the folder shows as loading.
+pub fn flatten_with(
+    root: &Path,
+    open: &HashSet<PathBuf>,
+    cache: &mut HashMap<PathBuf, Vec<Entry>>,
+    fetch: &mut dyn FnMut(&Path) -> Option<Vec<Entry>>,
+) -> Vec<Row> {
     fn walk(
         dir: &Path,
         depth: usize,
         open: &HashSet<PathBuf>,
         cache: &mut HashMap<PathBuf, Vec<Entry>>,
-        hidden: bool,
+        fetch: &mut dyn FnMut(&Path) -> Option<Vec<Entry>>,
         rows: &mut Vec<Row>,
-    ) {
-        let entries = cache.entry(dir.to_path_buf()).or_insert_with(|| list_dir(dir, hidden)).clone();
+    ) -> bool {
+        let entries = match cache.get(dir) {
+            Some(known) => known.clone(),
+            None => match fetch(dir) {
+                Some(read) => {
+                    cache.insert(dir.to_path_buf(), read.clone());
+                    read
+                }
+                None => return false,
+            },
+        };
         for entry in entries {
             let is_open = entry.is_dir && open.contains(&entry.path);
             let path = entry.path.clone();
-            rows.push(Row { entry, depth, open: is_open });
+            let at = rows.len();
+            rows.push(Row { entry, depth, open: is_open, loading: false });
             if is_open && depth < 32 {
-                walk(&path, depth + 1, open, cache, hidden, rows);
+                let loaded = walk(&path, depth + 1, open, cache, fetch, rows);
+                rows[at].loading = !loaded;
             }
         }
+        true
     }
     let mut rows = Vec::new();
-    walk(root, 0, open, cache, hidden, &mut rows);
+    walk(root, 0, open, cache, fetch, &mut rows);
     rows
 }
 
@@ -131,6 +156,30 @@ mod tests {
         cache.clear();
         assert_eq!(shown(&open, &mut cache).len(), 6);
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_folder_still_being_asked_for_shows_as_loading_and_fills_in_later() {
+        let (root, sub) = (PathBuf::from("/srv"), PathBuf::from("/srv/app"));
+        let entry = |name: &str, dir: bool| Entry { name: name.into(), path: PathBuf::from(format!("/srv/{name}")), is_dir: dir };
+        let mut cache = HashMap::new();
+        cache.insert(root.clone(), vec![entry("app", true), entry("notes.txt", false)]);
+        let open: HashSet<PathBuf> = HashSet::from([sub.clone()]);
+        let mut asked = Vec::new();
+        let rows = flatten_with(&root, &open, &mut cache, &mut |d| {
+            asked.push(d.to_path_buf());
+            None
+        });
+        assert_eq!(asked, vec![sub.clone()], "only the unfolded folder is asked for");
+        assert_eq!(rows.len(), 2);
+        assert!(rows[0].open && rows[0].loading && !rows[1].loading);
+        // The answer comes, and the rows have it.
+        cache.insert(sub.clone(), vec![Entry { name: "main.rs".into(), path: PathBuf::from("/srv/app/main.rs"), is_dir: false }]);
+        let rows = flatten_with(&root, &open, &mut cache, &mut |_| panic!("nothing left to ask"));
+        assert_eq!(rows.len(), 3);
+        assert!(rows.iter().all(|r| !r.loading));
+        // A root that has not arrived is nothing yet, not a crash.
+        assert!(flatten_with(Path::new("/elsewhere"), &open, &mut HashMap::new(), &mut |_| None).is_empty());
     }
 
     #[test]

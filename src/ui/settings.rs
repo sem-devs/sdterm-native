@@ -336,6 +336,12 @@ fn workspaces(snap: &Snapshot, theme: &Theme, state: &Entity<AppState>) -> AnyEl
                     Some("Each new terminal takes the next free color, so you can tell them apart."),
                     on_off("auto-color", w.auto_color, theme, state, |s, v| s.workspaces.auto_color = v),
                 ),
+                row(
+                    theme,
+                    "Show the files of a computer I connect to with ssh",
+                    Some("When a terminal runs ssh, a files pane for that computer opens beside it, with the same keys, and closes when you disconnect. Drag a path from it into the terminal."),
+                    on_off("ssh-files", w.ssh_files, theme, state, |s, v| s.workspaces.ssh_files = v),
+                ),
             ],
         ))
         .into_any_element()

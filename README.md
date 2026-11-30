@@ -29,6 +29,11 @@ the program is a few megabytes instead of a few hundred.
   a file onto a terminal to type its path), **Notes**, **Git** (changes, history and the diff of
   whatever you click) or **Web** (a page, like the app you are building on localhost). They are
   windows like the rest: name them, colour them, move them between workspaces.
+- **The files of the computer you ssh into.** When a terminal connects with `ssh`, a files pane for
+  that computer opens beside it, and closes when you disconnect. It uses the same command line, keys
+  and `~/.ssh/config` as the terminal, never asks for a password (a computer that needs one says so),
+  can copy a file to your Downloads, and a path dragged from it into the terminal is a path on that
+  computer. It can be turned off in Settings.
 - **Notes like a word processor.** You write on a page, not in a file: headings, bold, italic, lists,
   to-do boxes you can tick, quotes and code, set from a toolbar or with Cmd+B, Cmd+I and the usual
   keys. Typing `- `, `1. `, `# ` or `> ` at the start of a line begins a list, a heading or a quote.
